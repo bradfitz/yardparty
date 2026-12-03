@@ -52,7 +52,7 @@ a few bytes per scanline) avoids the problem. A raw (non-RLE) 64x64 tile
 with alpha is 16386 bytes, so incompressible tiles get split into
 strips.
 
-TODO: confirm with the user that the alpha plane fixes the Mac colors.
+Confirmed on the Mac: with the alpha plane, colors are correct.
 
 ### Multifragment Update capability
 

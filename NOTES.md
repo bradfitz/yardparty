@@ -282,6 +282,17 @@ untested.
   Operational log) name the failing PDU and HRESULT; much more useful
   than the generic disconnect reason.
 
+### Desktop size changes in GFX sessions
+
+* In a GFX session, a desktop size change is handled with just
+  ResetGraphics plus a new surface, without Deactivation-Reactivation.
+  With reactivation, the macOS Windows App drops its dynamic channels
+  ("Data for non-existent channel id=1" in its log, and GFX output to a
+  closed channel) and logs "Invalid source/destination pointers".
+  FreeRDP, mstsc and the Windows App all resize their output on
+  ResetGraphics alone. Legacy (non-GFX) sessions still use
+  Deactivation-Reactivation.
+
 ### Desktop size changes
 
 * Deactivation-Reactivation works with FreeRDP, mstsc and on real

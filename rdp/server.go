@@ -649,11 +649,22 @@ func (c *conn) frameLoop(ctx context.Context) error {
 				return fmt.Errorf("capture: %w", err)
 			}
 			if f.Width != c.sp.width || f.Height != c.sp.height {
-				if err := c.resize(ctx, f.Width, f.Height); err != nil {
-					return err
+				if gfxOn && !c.s.exp("gfxreactivate") {
+					// In a GFX session a size change is just a
+					// ResetGraphics and a new surface (ensureSurface,
+					// below). Deactivation-Reactivation would make the
+					// macOS Windows App drop its dynamic channels
+					// ("Data for non-existent channel").
+					c.vlogf("desktop size changed from %dx%d to %dx%d; resetting graphics", c.sp.width, c.sp.height, f.Width, f.Height)
+					c.sp.width, c.sp.height = f.Width, f.Height
+					prev = nil
+				} else {
+					if err := c.resize(ctx, f.Width, f.Height); err != nil {
+						return err
+					}
+					prev = nil
+					continue
 				}
-				prev = nil
-				continue
 			}
 			if gfxOn {
 				if err := c.gfx.ensureSurface(f.Width, f.Height); err != nil {

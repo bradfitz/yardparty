@@ -13,19 +13,33 @@ const tileSize = 64
 
 // changedTiles compares cur against prev tile by tile and returns the
 // rectangles of tiles that differ. If prev is nil or a different size,
-// every tile is returned.
+// every tile is returned. If cur has valid dirty regions, only tiles
+// intersecting them are compared.
 func changedTiles(prev, cur *Frame) []image.Rectangle {
 	var out []image.Rectangle
 	full := prev == nil || prev.Width != cur.Width || prev.Height != cur.Height
+	useDirty := !full && cur.DirtyValid
 	for ty := 0; ty < cur.Height; ty += tileSize {
 		for tx := 0; tx < cur.Width; tx += tileSize {
 			r := image.Rect(tx, ty, min(tx+tileSize, cur.Width), min(ty+tileSize, cur.Height))
+			if useDirty && !intersectsAny(r, cur.Dirty) {
+				continue
+			}
 			if full || !tileEqual(prev, cur, r) {
 				out = append(out, r)
 			}
 		}
 	}
 	return out
+}
+
+func intersectsAny(r image.Rectangle, rs []image.Rectangle) bool {
+	for _, d := range rs {
+		if r.Overlaps(d) {
+			return true
+		}
+	}
+	return false
 }
 
 func tileEqual(a, b *Frame, r image.Rectangle) bool {

@@ -10,6 +10,12 @@ type Frame struct {
 	Width, Height int
 	Stride        int // bytes per row
 	Pix           []byte
+
+	// DirtyValid reports whether Dirty lists every region that may have
+	// changed since the previous frame returned by the same Desktop. If
+	// false, any part of the frame may have changed.
+	DirtyValid bool
+	Dirty      []image.Rectangle
 }
 
 // Bounds returns the frame's rectangle.

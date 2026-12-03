@@ -93,6 +93,7 @@ func (p *proxy) Capture() (*rdp.Frame, error) {
 	c, gen := p.hub.waitClient(wait)
 	if c == nil {
 		if p.mirror != nil {
+			p.mirror.DirtyValid, p.mirror.Dirty = true, nil // unchanged
 			return p.mirror, nil
 		}
 		return nil, errors.New("no desktop helper available")
@@ -106,6 +107,7 @@ func (p *proxy) Capture() (*rdp.Frame, error) {
 	f, err := c.CaptureInto(p.view, p.mirror)
 	if err != nil {
 		if p.mirror != nil {
+			p.mirror.DirtyValid, p.mirror.Dirty = true, nil // unchanged
 			return p.mirror, nil
 		}
 		return nil, err

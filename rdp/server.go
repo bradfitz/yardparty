@@ -681,8 +681,21 @@ func (c *conn) sendUpdates(us []fastPathUpdate) error {
 	return flush()
 }
 
-// cloneFrame copies src into dst, reusing dst's buffer if possible.
+// cloneFrame copies src into dst, reusing dst's buffer if possible. If
+// dst already holds src's previous frame and src has valid dirty
+// regions, only those regions are copied.
 func cloneFrame(dst, src *Frame) *Frame {
+	if dst != nil && len(dst.Pix) == len(src.Pix) && dst.Stride == src.Stride && src.DirtyValid {
+		bounds := src.Bounds()
+		for _, r := range src.Dirty {
+			r = r.Intersect(bounds)
+			for y := r.Min.Y; y < r.Max.Y; y++ {
+				o := y*src.Stride + r.Min.X*4
+				copy(dst.Pix[o:o+r.Dx()*4], src.Pix[o:])
+			}
+		}
+		return dst
+	}
 	if dst == nil || len(dst.Pix) != len(src.Pix) {
 		dst = &Frame{Pix: make([]byte, len(src.Pix))}
 	}

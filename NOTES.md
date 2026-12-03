@@ -190,6 +190,32 @@ untested.
 
 ## Windows notes
 
+* Screen capture uses the DXGI Desktop Duplication API (part of every
+  Windows 8+ edition, Home included), with GDI as the fallback. The
+  COM interfaces are called through their vtables from Go (GUIDs and
+  method indices from the SDK headers; note IID_IDXGIOutput1 is
+  00cddea8-939b-4b83-a340-a685226666cc).
+* Idle CPU with a client connected to a 2496x1664 desktop: GDI polling
+  at 30 fps used 34% of a core. Desktop Duplication brought it to about
+  2-3%, but only after:
+  * using its dirty and move rects so the server compares and copies
+    only changed regions (copying the whole 16 MB frame per tick alone
+    cost about 7%);
+  * copying only dirty regions to the staging texture
+    (CopySubresourceRegion instead of CopyResource);
+  * running AcquireNextFrame on its own thread with a long (1s)
+    timeout instead of polling with timeout 0 from the frame loop: each
+    AcquireNextFrame that returns without a frame costs several ms of
+    CPU, so a 30 Hz poll alone used about 14%.
+* Go's CPU profiler on Windows counts time blocked in syscalls, so a
+  thread blocked in AcquireNextFrame shows up as cgocall samples; use
+  per-thread TotalProcessorTime (Get-Process .Threads) to find real
+  CPU use.
+* Desktop Duplication works on the Winlogon desktop (UAC prompt) when
+  the capture thread runs as SYSTEM and is attached to it; the
+  duplication must be recreated after each desktop switch (it reports
+  access lost).
+
 * Running as the service's SYSTEM helper in the console session, the
   desktop thread follows the input desktop to Winlogon: the lock and
   logon screens are captured, and clicks reach them (verified on the

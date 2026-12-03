@@ -14,6 +14,8 @@ import (
 	"log"
 	"math/big"
 	"net"
+	"net/http"
+	_ "net/http/pprof"
 	"os"
 	"path/filepath"
 	"strings"
@@ -34,6 +36,8 @@ var (
 	noNLA       = flag.Bool("no-nla", false, "disable Network Level Authentication (CredSSP)")
 	tsCert      = flag.Bool("tailscale-cert", true, "present this node's Tailscale HTTPS certificate to Tailscale peers, when available")
 	synthResize = flag.Duration("synth-resize-every", 0, "with --synth, toggle the desktop size at this interval (testing)")
+	captureMode = flag.String("capture", "auto", "screen capture method on Windows: auto (Desktop Duplication, falling back to GDI) or gdi")
+	debugListen = flag.String("debug-listen", "", "if non-empty, a loopback address to serve Go pprof debug handlers on")
 	expFlag     = flag.String("exp", "", "comma-separated debugging experiments")
 )
 
@@ -71,6 +75,18 @@ func main() {
 			log.Fatal(err)
 		}
 		return
+	}
+	if *debugListen != "" {
+		go func() {
+			ln, err := net.Listen("tcp", *debugListen)
+			if err == nil && !ln.Addr().(*net.TCPAddr).IP.IsLoopback() {
+				log.Fatalf("--debug-listen address %v is not loopback", ln.Addr())
+			}
+			if err != nil {
+				log.Fatal(err)
+			}
+			log.Fatal(http.Serve(ln, nil))
+		}()
 	}
 	newDesktop := newPlatformDesktop
 	if *useSynth {

@@ -63,6 +63,8 @@ func runSubcommand(args []string) bool {
 }
 
 func newPlatformDesktop() (rdp.Desktop, error) {
+	windesk.UseGDI = *captureMode == "gdi"
+	windesk.Verbose = *verbose
 	return windesk.New()
 }
 

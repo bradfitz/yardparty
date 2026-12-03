@@ -21,6 +21,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"image"
 	"io"
 	"sync"
 
@@ -141,7 +142,7 @@ func (d *dec) bytes() []byte { return d.take(int(d.u32())) }
 func Serve(rw io.ReadWriter, desk rdp.Desktop) error {
 	r := bufio.NewReaderSize(rw, 64<<10)
 	w := bufio.NewWriterSize(rw, 256<<10)
-	views := map[uint32]*rdp.Frame{} // previous frame sent, by view
+	views := map[uint32]*viewState{}
 	for {
 		typ, payload, err := readMsg(r)
 		if err != nil {
@@ -160,7 +161,18 @@ func Serve(rw io.ReadWriter, desk rdp.Desktop) error {
 	}
 }
 
-func handle(desk rdp.Desktop, views map[uint32]*rdp.Frame, typ byte, payload []byte) ([]byte, error) {
+// viewState is the server's state for one view (one RDP connection in
+// the service).
+type viewState struct {
+	prev *rdp.Frame // last frame sent
+
+	// Regions changed by captures since prev was sent, valid only if
+	// dirtyValid.
+	dirty      []image.Rectangle
+	dirtyValid bool
+}
+
+func handle(desk rdp.Desktop, views map[uint32]*viewState, typ byte, payload []byte) ([]byte, error) {
 	d := &dec{b: payload}
 	e := &enc{}
 	switch typ {
@@ -173,16 +185,34 @@ func handle(desk rdp.Desktop, views map[uint32]*rdp.Frame, typ byte, payload []b
 		if err != nil {
 			return nil, err
 		}
-		prev := views[view]
+		// Dirty regions are relative to the previous Capture, which may
+		// have been for another view, so accumulate them per view.
+		for _, vs := range views {
+			if f.DirtyValid {
+				vs.dirty = append(vs.dirty, f.Dirty...)
+			} else {
+				vs.dirtyValid = false
+			}
+		}
+		vs := views[view]
+		if vs == nil {
+			vs = &viewState{}
+			views[view] = vs
+		}
+		prev := vs.prev
 		e.u32(uint32(f.Width))
 		e.u32(uint32(f.Height))
 		countAt := len(e.b)
 		e.u32(0)
 		n := 0
 		full := prev == nil || prev.Width != f.Width || prev.Height != f.Height
+		useDirty := !full && vs.dirtyValid
 		for ty := 0; ty < f.Height; ty += tileSize {
 			for tx := 0; tx < f.Width; tx += tileSize {
 				tw, th := min(tileSize, f.Width-tx), min(tileSize, f.Height-ty)
+				if useDirty && !overlapsAny(image.Rect(tx, ty, tx+tw, ty+th), vs.dirty) {
+					continue
+				}
 				if !full && tileEqual(prev, f, tx, ty, tw, th) {
 					continue
 				}
@@ -198,7 +228,13 @@ func handle(desk rdp.Desktop, views map[uint32]*rdp.Frame, typ byte, payload []b
 			}
 		}
 		binary.LittleEndian.PutUint32(e.b[countAt:], uint32(n))
-		views[view] = cloneFrame(prev, f)
+		if useDirty {
+			// prev differs from f only within the dirty regions.
+			copyRegions(prev, f, vs.dirty)
+		} else {
+			vs.prev = cloneFrame(prev, f)
+		}
+		vs.dirty, vs.dirtyValid = vs.dirty[:0], true
 	case reqCloseView:
 		delete(views, d.u32())
 	case reqPointer:
@@ -269,6 +305,26 @@ func handle(desk rdp.Desktop, views map[uint32]*rdp.Frame, typ byte, payload []b
 		return nil, fmt.Errorf("unknown request type %d", typ)
 	}
 	return e.b, d.err
+}
+
+// copyRegions copies regions rs of src into dst, which has the same size.
+func copyRegions(dst, src *rdp.Frame, rs []image.Rectangle) {
+	bounds := image.Rect(0, 0, src.Width, src.Height)
+	for _, r := range rs {
+		r = r.Intersect(bounds)
+		for y := r.Min.Y; y < r.Max.Y; y++ {
+			copy(dst.Pix[y*dst.Stride+r.Min.X*4:y*dst.Stride+r.Max.X*4], src.Pix[y*src.Stride+r.Min.X*4:])
+		}
+	}
+}
+
+func overlapsAny(r image.Rectangle, rs []image.Rectangle) bool {
+	for _, d := range rs {
+		if r.Overlaps(d) {
+			return true
+		}
+	}
+	return false
 }
 
 func tileEqual(a, b *rdp.Frame, x, y, w, h int) bool {
@@ -375,14 +431,20 @@ func (c *Client) CaptureInto(view uint32, mirror *rdp.Frame) (*rdp.Frame, error)
 	if d.err != nil || w <= 0 || h <= 0 || w > 1<<14 || h > 1<<14 {
 		return nil, fmt.Errorf("deskipc: bad capture header")
 	}
-	if mirror == nil || mirror.Width != w || mirror.Height != h {
+	resized := mirror == nil || mirror.Width != w || mirror.Height != h
+	if resized {
 		mirror = &rdp.Frame{Width: w, Height: h, Stride: w * 4, Pix: make([]byte, w*h*4)}
 	}
+	// Exactly the tiles received changed, so report them as the dirty
+	// regions (unless the mirror was just reallocated).
+	mirror.DirtyValid = !resized
+	mirror.Dirty = mirror.Dirty[:0]
 	for range n {
 		tx, ty, tw, th := int(d.u16()), int(d.u16()), int(d.u16()), int(d.u16())
 		if d.err != nil || tx+tw > w || ty+th > h {
 			return nil, fmt.Errorf("deskipc: bad tile")
 		}
+		mirror.Dirty = append(mirror.Dirty, image.Rect(tx, ty, tx+tw, ty+th))
 		for y := ty; y < ty+th; y++ {
 			copy(mirror.Pix[y*mirror.Stride+tx*4:], d.take(tw*4))
 		}

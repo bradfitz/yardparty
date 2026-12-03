@@ -77,12 +77,23 @@ type Desktop struct {
 
 	lastCursor uintptr
 	lastShape  *rdp.PointerShape
+
+	// Desktop Duplication, run on its own thread; nil if UseGDI.
+	dx      *dxgiCapturer
+	dxGen   int       // capturer generation dxFrame reflects
+	dxFrame rdp.Frame // last snapshot from dx
 }
+
+// UseGDI forces GDI capture instead of Desktop Duplication.
+var UseGDI bool
 
 // New returns a Desktop for the primary display.
 func New() (*Desktop, error) {
 	setDPIAware()
 	d := &Desktop{t: newDeskThread()}
+	if !UseGDI {
+		d.dx = newDXGICapturer()
+	}
 	var err error
 	d.t.do(func() {
 		d.t.follow()
@@ -172,6 +183,9 @@ func (d *Desktop) teardown() {
 // Close releases GDI resources.
 func (d *Desktop) Close() error {
 	d.t.do(d.teardown)
+	if d.dx != nil {
+		d.dx.close()
+	}
 	d.t.stop()
 	return nil
 }
@@ -184,6 +198,9 @@ func (d *Desktop) Capture() (f *rdp.Frame, err error) {
 
 func (d *Desktop) capture() (*rdp.Frame, error) {
 	d.t.follow()
+	if f := d.captureDXGI(); f != nil {
+		return f, nil
+	}
 	w, _, _ := procGetSystemMetrics.Call(smCXScreen)
 	h, _, _ := procGetSystemMetrics.Call(smCYScreen)
 	if d.gdiDesktop != d.t.curName || int(w) != d.w || int(h) != d.h {
@@ -202,6 +219,7 @@ func (d *Desktop) capture() (*rdp.Frame, error) {
 		d.drawCursor()
 	}
 	procGdiFlush.Call()
+	d.frame.DirtyValid = false
 	// GDI leaves the X byte as zero; set it so the frame is opaque.
 	pix := d.frame.Pix
 	for i := 3; i < len(pix); i += 4 {
@@ -421,4 +439,14 @@ func (d *Desktop) syncToggles(flags uint32) {
 			})
 		}
 	}
+}
+
+// captureDXGI returns the latest Desktop Duplication frame, or nil if
+// duplication isn't running, in which case the caller falls back to GDI.
+func (d *Desktop) captureDXGI() *rdp.Frame {
+	if d.dx == nil || !d.dx.snapshot(&d.dxFrame, &d.dxGen) {
+		return nil
+	}
+	d.w, d.h = d.dxFrame.Width, d.dxFrame.Height // for input coordinate scaling
+	return &d.dxFrame
 }

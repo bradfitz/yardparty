@@ -33,10 +33,27 @@ const (
 type deskThread struct {
 	reqs chan func()
 	done chan struct{}
+	follower
+}
 
-	// Owned by the thread:
+// follower tracks which desktop an OS thread is attached to and moves it
+// to the input desktop. It must only be used from that thread.
+type follower struct {
 	cur     uintptr // desktop handle we opened and switched to, or 0
 	curName string
+}
+
+// init records the calling thread's current desktop.
+func (t *follower) init() {
+	h, _, _ := procGetThreadDesktop.Call(uintptr(windows.GetCurrentThreadId()))
+	t.curName = desktopName(h)
+}
+
+func (t *follower) close() {
+	if t.cur != 0 {
+		procCloseDesktop.Call(t.cur)
+		t.cur = 0
+	}
 }
 
 func newDeskThread() *deskThread {
@@ -49,14 +66,11 @@ func (t *deskThread) loop() {
 	// Never unlocked: when this goroutine returns, the runtime terminates
 	// the thread, dropping its desktop association.
 	runtime.LockOSThread()
-	h, _, _ := procGetThreadDesktop.Call(uintptr(windows.GetCurrentThreadId()))
-	t.curName = desktopName(h)
+	t.follower.init()
 	for f := range t.reqs {
 		f()
 	}
-	if t.cur != 0 {
-		procCloseDesktop.Call(t.cur)
-	}
+	t.follower.close()
 	close(t.done)
 }
 
@@ -77,7 +91,7 @@ func (t *deskThread) stop() {
 // desktop if it differs from the thread's desktop. It reports whether
 // the thread switched, in which case GDI state must be recreated, and
 // returns the name of the thread's desktop.
-func (t *deskThread) follow() (switched bool, name string) {
+func (t *follower) follow() (switched bool, name string) {
 	h, _, _ := procOpenInputDesktop.Call(0, 0, genericAll)
 	if h == 0 {
 		// Typically access denied: the input desktop is Winlogon and we

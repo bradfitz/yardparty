@@ -37,3 +37,20 @@ func BenchmarkRFXTile(b *testing.B) {
 		rfxEncodeTile(f, 0, 0, rfxDefaultQuant)
 	}
 }
+
+func BenchmarkZGFXPlanarFrame(b *testing.B) {
+	f := benchFrame()
+	var pdus []byte
+	for _, r := range changedTiles(nil, f) {
+		pdus = append(pdus, wireToSurfacePlanar(f, r, false)...)
+	}
+	b.SetBytes(int64(len(pdus)))
+	b.ReportAllocs()
+	var out int
+	for b.Loop() {
+		z := newZGFX()
+		out = 0
+		splitGFX(pdus, func(msg []byte) { out += len(z.segment(msg)) })
+	}
+	b.ReportMetric(100*float64(out)/float64(len(pdus)), "%size")
+}

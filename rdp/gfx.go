@@ -68,6 +68,9 @@ type gfxHandler struct {
 	c  *conn
 	ch *dvChannel
 
+	sendMu sync.Mutex
+	zgfx   *zgfxCompressor // RDP 8.0 bulk compression; nil if disabled
+
 	mu         sync.Mutex
 	capsDone   bool   // caps confirmed; surfaces may be created
 	version    uint32 // confirmed capability version
@@ -90,6 +93,7 @@ type gfxHandler struct {
 	stAcks     int
 	stThrottle int // frame loop ticks skipped waiting for acknowledgements
 	stMoves    int
+	stWire     int // bytes after bulk compression
 	stSince    time.Time
 }
 
@@ -117,12 +121,12 @@ func (g *gfxHandler) maybeLogStats() {
 		if g.stAcks > 0 {
 			avg = g.stRTTSum / time.Duration(g.stAcks)
 		}
-		g.c.vlogf("gfx stats: %.1f frames/s, %.0f KB/s, %d moves, encode %v/frame, ack RTT avg %v max %v, %d throttled ticks",
-			float64(g.stFrames)/el.Seconds(), float64(g.stBytes)/1024/el.Seconds(), g.stMoves,
+		g.c.vlogf("gfx stats: %.1f frames/s, %.0f KB/s encoded, %.0f KB/s on the wire, %d moves, encode %v/frame, ack RTT avg %v max %v, %d throttled ticks",
+			float64(g.stFrames)/el.Seconds(), float64(g.stBytes)/1024/el.Seconds(), float64(g.stWire)/1024/el.Seconds(), g.stMoves,
 			(g.stEncode / time.Duration(g.stFrames)).Round(time.Microsecond),
 			avg.Round(time.Millisecond), g.stRTTMax.Round(time.Millisecond), g.stThrottle)
 	}
-	g.stFrames, g.stBytes, g.stEncode, g.stRTTSum, g.stRTTMax, g.stAcks, g.stThrottle, g.stMoves = 0, 0, 0, 0, 0, 0, 0, 0
+	g.stFrames, g.stBytes, g.stEncode, g.stRTTSum, g.stRTTMax, g.stAcks, g.stThrottle, g.stMoves, g.stWire = 0, 0, 0, 0, 0, 0, 0, 0, 0
 	g.stSince = time.Now()
 }
 
@@ -166,11 +170,28 @@ const gfxMaxMessage = 64000
 // send sends a sequence of whole GFX PDUs, batching them into messages
 // of at most gfxMaxMessage bytes at PDU boundaries.
 func (g *gfxHandler) send(pdus []byte) error {
+	// The compressor's history must match the order of messages on the
+	// channel, so compress and send under one lock.
+	g.sendMu.Lock()
+	defer g.sendMu.Unlock()
+	if g.zgfx == nil && !g.c.s.exp("nozgfx") {
+		g.zgfx = newZGFX()
+	}
 	var err error
 	splitGFX(pdus, func(msg []byte) {
-		if err == nil {
-			err = g.ch.send(gfxSegment(msg))
+		if err != nil {
+			return
 		}
+		var seg []byte
+		if g.zgfx != nil {
+			seg = g.zgfx.segment(msg)
+		} else {
+			seg = gfxSegment(msg)
+		}
+		g.mu.Lock()
+		g.stWire += len(seg)
+		g.mu.Unlock()
+		err = g.ch.send(seg)
 	})
 	return err
 }

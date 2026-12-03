@@ -219,6 +219,27 @@ untested.
   handshake. (That session's earlyCapabilityFlags were 0x7ad, without
   RNS_UD_CS_WANT_32BPP_SESSION; earlier sessions sent 0x7af.)
 
+### Bulk compression (ZGFX) and lag on slow links
+
+* Server-to-client GFX data can be RDP 8.0 bulk compressed (LZ77 over
+  a 2.5 MB history shared across all of a channel's messages, with a
+  static Huffman token table; [MS-RDPEGFX] 3.1.9.1). Every GFX client
+  must decompress it, and Windows servers always use it. Our greedy
+  hash-chain compressor took a scrolling console from 1.8 MB/s of
+  planar output to 43-98 KB/s on the wire (20-40x), since scrolled
+  text matches data already sent. Verified against a reference
+  decoder and with the macOS Windows App.
+* The compressor history must match the client's exactly, so messages
+  must be compressed and sent in channel order under one lock.
+* Lag over Wi-Fi was server-side: single-threaded tile encoding took
+  50-170ms per busy 2496x1664 frame (now parallel), and frame sizes
+  were large. The macOS Windows App suspends GFX frame
+  acknowledgements (queueDepth 0xFFFFFFFF in its first ack), so TCP is
+  the only flow control; a 256 KB send buffer cut throughput to
+  ~2.5 MB/s without helping, so it's 1 MB.
+* Desktop Duplication reports no move rectangles for console
+  scrolling; moves (sent as SurfaceToSurface) rarely trigger.
+
 ### RemoteFX in the graphics pipeline (CAVIDEO)
 
 * Tiles whose planar encoding is over 30% of raw are photographic and

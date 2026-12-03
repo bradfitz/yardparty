@@ -22,39 +22,62 @@ import (
 )
 
 var (
-	listen   = flag.String("listen", ":3390", "address to listen on")
-	useSynth = flag.Bool("synth", false, "serve a synthetic test desktop instead of the real screen")
-	verbose  = flag.Bool("v", false, "verbose protocol logging")
-	noAuth   = flag.Bool("insecure-no-auth", false, "accept any credentials (testing only)")
+	listen    = flag.String("listen", ":3390", "address to listen on")
+	useSynth  = flag.Bool("synth", false, "serve a synthetic test desktop instead of the real screen")
+	verbose   = flag.Bool("v", false, "verbose protocol logging")
+	noAuth    = flag.Bool("insecure-no-auth", false, "accept any credentials (testing only)")
+	devListen = flag.String("dev-listen", "", "if non-empty, a loopback address on which to also serve without authentication (testing only)")
+	logFile   = flag.String("logfile", "", "if non-empty, append logs to this file")
 )
 
 func main() {
 	flag.Parse()
+	if *logFile != "" {
+		f, err := os.OpenFile(*logFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+		if err != nil {
+			log.Fatal(err)
+		}
+		log.SetOutput(f)
+		os.Stderr = f // so panics land in the log too
+	}
 	cert, err := loadOrCreateCert()
 	if err != nil {
 		log.Fatal(err)
 	}
-	srv := &rdp.Server{
-		TLSConfig: &tls.Config{Certificates: []tls.Certificate{cert}},
-		Verbose:   *verbose,
-		NewSession: func(ci *rdp.ConnInfo) (rdp.Desktop, error) {
-			if !*noAuth {
-				if err := authenticate(ci); err != nil {
-					return nil, err
+	newServer := func(requireAuth bool) *rdp.Server {
+		return &rdp.Server{
+			TLSConfig: &tls.Config{Certificates: []tls.Certificate{cert}},
+			Verbose:   *verbose,
+			NewSession: func(ci *rdp.ConnInfo) (rdp.Desktop, error) {
+				if requireAuth {
+					if err := authenticate(ci); err != nil {
+						return nil, err
+					}
 				}
-			}
-			if *useSynth {
-				return synth.New(1280, 800), nil
-			}
-			return newPlatformDesktop()
-		},
+				if *useSynth {
+					return synth.New(1280, 800), nil
+				}
+				return newPlatformDesktop()
+			},
+		}
+	}
+	if *devListen != "" {
+		ln, err := net.Listen("tcp", *devListen)
+		if err != nil {
+			log.Fatal(err)
+		}
+		if ap, ok := ln.Addr().(*net.TCPAddr); !ok || !ap.IP.IsLoopback() {
+			log.Fatalf("--dev-listen address %v is not loopback", ln.Addr())
+		}
+		log.Printf("winrdp serving WITHOUT AUTH on %v", ln.Addr())
+		go func() { log.Fatal(newServer(false).Serve(ln)) }()
 	}
 	ln, err := net.Listen("tcp", *listen)
 	if err != nil {
 		log.Fatal(err)
 	}
 	log.Printf("winrdp listening on %v", ln.Addr())
-	log.Fatal(srv.Serve(ln))
+	log.Fatal(newServer(!*noAuth).Serve(ln))
 }
 
 // loadOrCreateCert returns the server's TLS certificate, creating and

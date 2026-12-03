@@ -241,9 +241,11 @@ func (c *conn) serve() error {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	errc := make(chan error, 1)
+	errc := make(chan error, 2)
 	activated := make(chan struct{})
+	frameDone := make(chan struct{})
 	go func() {
+		defer close(frameDone)
 		select {
 		case <-activated:
 		case <-ctx.Done():
@@ -255,6 +257,9 @@ func (c *conn) serve() error {
 	err = <-errc
 	cancel()
 	nc.Close()
+	// The frame loop uses the desktop's capture buffers, so it must exit
+	// before ServeConn closes the desktop.
+	<-frameDone
 	return err
 }
 

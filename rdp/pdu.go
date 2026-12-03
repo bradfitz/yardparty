@@ -357,3 +357,13 @@ func errorInfoPDU(code uint32) []byte {
 	w.u32(code)
 	return w.b
 }
+
+// deactivateAllPDU builds the server Deactivate All PDU, which starts a
+// Deactivation-Reactivation sequence.
+func deactivateAllPDU(shareID uint32) []byte {
+	w := &writer{}
+	w.u32(shareID)
+	w.u16(1) // lengthSourceDescriptor
+	w.u8(0)  // sourceDescriptor
+	return shareControl(pduTypeDeactivateAll, w.b)
+}

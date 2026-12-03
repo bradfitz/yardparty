@@ -132,6 +132,22 @@ is still untested.
 * The Windows App's Confirm Active input flags are 0xb1 (no
   INPUT_FLAG_MOUSEX, so no X1/X2 buttons).
 
+### Desktop size changes
+
+* Deactivation-Reactivation works with FreeRDP, mstsc and on real
+  Windows resolution changes (ChangeDisplaySettings 2496x1664 to
+  1920x1200 and back): server sends Deactivate All and a new Demand
+  Active; the client replies with Confirm Active and repeats
+  Synchronize, Control (cooperate, request control) and Font List,
+  after which frames resume at the new size. The client resizes its
+  window. We keep the same shareId.
+* We reset our pointer cache tracking on reactivation in case the
+  client discarded its cache.
+* Once (not reproducible), a reactivation over the slow DERP-relayed
+  SSH test tunnel took 22s before the client's Confirm Active arrived.
+  Watch for this; it may be backlog, and it argues for flow control
+  (bounded data in flight) for slow links.
+
 ### Pointers
 
 * Without the Large Pointer capability, pointers are limited to 96x96.

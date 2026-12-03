@@ -33,7 +33,7 @@ func (d *Desktop) Capture() (*rdp.Frame, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	f := &d.frame
-	if f.Pix == nil {
+	if f.Pix == nil || f.Width != d.w || f.Height != d.h {
 		f.Width, f.Height, f.Stride = d.w, d.h, d.w*4
 		f.Pix = make([]byte, d.w*d.h*4)
 	}
@@ -77,6 +77,10 @@ func (d *Desktop) Key(e rdp.KeyEvent) {
 		// exercise server-to-client clipboard sharing.
 		if e.Scancode == 0x3F && !e.IsUnicode {
 			SetLocalClipboard(fmt.Sprintf("hello from synth %d", n))
+		}
+		// F6 toggles the desktop size, to exercise reactivation.
+		if e.Scancode == 0x40 && !e.IsUnicode {
+			d.ToggleSize()
 		}
 	}
 }
@@ -189,4 +193,16 @@ func (d *Desktop) SetClipboardText(text string) (uint32, error) {
 	clipboard.text, clipboard.has = text, true
 	d.Logf("synth: clipboard set to %q", text)
 	return clipboard.seq, nil
+}
+
+// ToggleSize switches the desktop between 1280x800 and 1024x640.
+func (d *Desktop) ToggleSize() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.w == 1280 {
+		d.w, d.h = 1024, 640
+	} else {
+		d.w, d.h = 1280, 800
+	}
+	d.sqX, d.sqY = min(d.sqX, d.w-1), min(d.sqY, d.h-1)
 }

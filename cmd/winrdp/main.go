@@ -23,16 +23,17 @@ import (
 )
 
 var (
-	listen     = flag.String("listen", ":3390", "address to listen on")
-	useSynth   = flag.Bool("synth", false, "serve a synthetic test desktop instead of the real screen")
-	verbose    = flag.Bool("v", false, "verbose protocol logging")
-	noAuth     = flag.Bool("insecure-no-auth", false, "accept any credentials (testing only)")
-	devListen  = flag.String("dev-listen", "", "if non-empty, a loopback address on which to also serve without authentication (testing only)")
-	logFile    = flag.String("logfile", "", "if non-empty, append logs to this file")
-	allowUsers = flag.String("allow-users", "", "comma-separated Windows accounts (user or DOMAIN\\user), besides the desktop's owner, that may connect")
-	noNLA      = flag.Bool("no-nla", false, "disable Network Level Authentication (CredSSP)")
-	tsCert     = flag.Bool("tailscale-cert", true, "present this node's Tailscale HTTPS certificate to Tailscale peers, when available")
-	expFlag    = flag.String("exp", "", "comma-separated debugging experiments")
+	listen      = flag.String("listen", ":3390", "address to listen on")
+	useSynth    = flag.Bool("synth", false, "serve a synthetic test desktop instead of the real screen")
+	verbose     = flag.Bool("v", false, "verbose protocol logging")
+	noAuth      = flag.Bool("insecure-no-auth", false, "accept any credentials (testing only)")
+	devListen   = flag.String("dev-listen", "", "if non-empty, a loopback address on which to also serve without authentication (testing only)")
+	logFile     = flag.String("logfile", "", "if non-empty, append logs to this file")
+	allowUsers  = flag.String("allow-users", "", "comma-separated Windows accounts (user or DOMAIN\\user), besides the desktop's owner, that may connect")
+	noNLA       = flag.Bool("no-nla", false, "disable Network Level Authentication (CredSSP)")
+	tsCert      = flag.Bool("tailscale-cert", true, "present this node's Tailscale HTTPS certificate to Tailscale peers, when available")
+	synthResize = flag.Duration("synth-resize-every", 0, "with --synth, toggle the desktop size at this interval (testing)")
+	expFlag     = flag.String("exp", "", "comma-separated debugging experiments")
 )
 
 func main() {
@@ -94,7 +95,15 @@ func main() {
 					}
 				}
 				if *useSynth {
-					return synth.New(1280, 800), nil
+					d := synth.New(1280, 800)
+					if *synthResize > 0 {
+						go func() {
+							for range time.Tick(*synthResize) {
+								d.ToggleSize()
+							}
+						}()
+					}
+					return d, nil
 				}
 				return newPlatformDesktop()
 			},

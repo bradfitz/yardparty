@@ -11,6 +11,7 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -102,6 +103,13 @@ type conn struct {
 	// the read loop updates under mu.
 	pt pointerTracker
 
+	// reactivated receives a value each time the client finishes
+	// connection finalization after a Deactivation-Reactivation
+	// sequence (a desktop size change).
+	reactivated chan struct{}
+
+	reactivating atomic.Bool // for debug logging
+
 	mu         sync.Mutex
 	lastMouse  time.Time // when the client last sent mouse input
 	lastMouseX int
@@ -149,7 +157,7 @@ func (c *conn) readMCS() (*domainPDU, error) {
 // ServeConn serves a single client connection until it disconnects.
 func (s *Server) ServeConn(nc net.Conn) error {
 	defer nc.Close()
-	c := &conn{s: s, raw: nc, shareID: 0x103EA, wake: make(chan struct{}, 1)}
+	c := &conn{s: s, raw: nc, shareID: 0x103EA, wake: make(chan struct{}, 1), reactivated: make(chan struct{}, 1)}
 	err := c.serve()
 	if c.desk != nil {
 		c.desk.Close()
@@ -373,6 +381,9 @@ func (c *conn) readLoop(activated chan struct{}) error {
 		if err != nil {
 			return err
 		}
+		if c.reactivating.Load() {
+			c.vlogf("reactivating: got PDU fast=%v len=%d", fast, len(p))
+		}
 		if fast {
 			if err := parseFastPathInput(hdr, p, sink); err != nil {
 				return err
@@ -431,12 +442,18 @@ func (c *conn) readLoop(activated chan struct{}) error {
 			if err != nil {
 				return err
 			}
-			if done && !isActive {
+			switch {
+			case done && !isActive:
 				isActive = true
 				if err := c.startChannels(); err != nil {
 					return err
 				}
 				close(activated)
+			case done:
+				select {
+				case c.reactivated <- struct{}{}:
+				default:
+				}
 			}
 		}
 	}
@@ -542,8 +559,11 @@ func (c *conn) frameLoop(ctx context.Context) error {
 				return fmt.Errorf("capture: %w", err)
 			}
 			if f.Width != c.sp.width || f.Height != c.sp.height {
-				// TODO(bradfitz): deactivate/reactivate on resolution change.
-				return fmt.Errorf("desktop size changed to %dx%d", f.Width, f.Height)
+				if err := c.resize(ctx, f.Width, f.Height); err != nil {
+					return err
+				}
+				prev = nil
+				continue
 			}
 			if err := c.sendChanges(prev, f); err != nil {
 				return err
@@ -565,6 +585,34 @@ func (c *conn) frameLoop(ctx context.Context) error {
 		case <-t.C:
 		case <-c.wake:
 		}
+	}
+}
+
+// resize changes the session's desktop size with a Deactivation-Reactivation
+// sequence ([MS-RDPBCGR] 1.3.1.3) and waits for the client to finish
+// reactivating.
+func (c *conn) resize(ctx context.Context, w, h int) error {
+	c.vlogf("desktop size changed from %dx%d to %dx%d; reactivating", c.sp.width, c.sp.height, w, h)
+	c.reactivating.Store(true)
+	defer c.reactivating.Store(false)
+	c.sp.width, c.sp.height = w, h
+	if err := c.writeIO(deactivateAllPDU(c.shareID)); err != nil {
+		return err
+	}
+	if err := c.writeIO(demandActive(c.shareID, c.sp)); err != nil {
+		return err
+	}
+	// The client may have discarded its pointer cache; start over.
+	c.pt = pointerTracker{cache: pointerCache{size: c.pt.cache.size}}
+	c.vlogf("reactivating: sent Deactivate All and Demand Active")
+	select {
+	case <-c.reactivated:
+		c.vlogf("reactivated at %dx%d", w, h)
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(30 * time.Second):
+		return errors.New("client did not reactivate after desktop size change")
 	}
 }
 

@@ -283,10 +283,9 @@ func (c *conn) serve() error {
 }
 
 func chooseBPP(cd *clientData) int {
-	// Microsoft clients disconnect (error 0x1204) on uncompressed 32bpp
-	// bitmaps, which require RDP 6.0 planar compression. Until that is
-	// implemented, use 24bpp, which they accept uncompressed.
 	switch {
+	case cd.supportedColorDepths&rnsUD32BPPSupport != 0 && cd.earlyCapabilityFlags&rnsUDCSWant32BPPSession != 0:
+		return 32
 	case cd.supportedColorDepths&rnsUD24BPPSupport != 0:
 		return 24
 	default:
@@ -454,17 +453,26 @@ func (c *conn) sendChanges(prev, cur *Frame) error {
 	rects := changedTiles(prev, cur)
 	var batch []fastPathUpdate
 	size := 3
+	total := 0
+	if prev == nil {
+		defer func() {
+			c.vlogf("full frame %dx%d@%dbpp: %d tiles, %d bytes (%.1f%% of raw 32bpp)",
+				cur.Width, cur.Height, c.sp.bpp, len(rects), total, 100*float64(total)/float64(cur.Width*cur.Height*4))
+		}()
+	}
 	flush := func() error {
 		if len(batch) == 0 {
 			return nil
 		}
-		err := c.write(fastPathPDU(batch...))
+		pdu := fastPathPDU(batch...)
+		total += len(pdu)
+		err := c.write(pdu)
 		batch, size = batch[:0], 3
 		return err
 	}
 	for _, r := range rects {
 		u := bitmapUpdate(cur, r, c.sp.bpp)
-		if len(batch) > 0 {
+		if size+3+len(u.data) > maxFastPathUpdate {
 			if err := flush(); err != nil {
 				return err
 			}

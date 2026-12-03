@@ -7,8 +7,8 @@ import (
 )
 
 // tileSize is the edge length of the square tiles used for change
-// detection and bitmap updates. A 64x64 32bpp tile is 16 KiB, which fits
-// in one fast-path PDU.
+// detection and bitmap updates. Encoded 64x64 tiles (at most 12 KiB with
+// planar or 24bpp encoding) fit in one fast-path PDU.
 const tileSize = 64
 
 // changedTiles compares cur against prev tile by tile and returns the
@@ -40,51 +40,73 @@ func tileEqual(a, b *Frame, r image.Rectangle) bool {
 	return true
 }
 
+// TS_BITMAP_DATA flags.
+const (
+	bitmapCompression      = 0x0001
+	noBitmapCompressionHdr = 0x0400
+)
+
 // bitmapUpdate encodes the rectangle r of f as a fast-path bitmap update
-// containing one uncompressed TS_BITMAP_DATA at the given color depth.
+// containing one TS_BITMAP_DATA at the given color depth. 32bpp bitmaps
+// are planar-compressed; lower depths are sent uncompressed.
 func bitmapUpdate(f *Frame, r image.Rectangle, bpp int) fastPathUpdate {
 	w, h := r.Dx(), r.Dy()
 	// Clients expect bitmap widths to be a multiple of 4 pixels. Pad the
-	// bitmap; destRight still clips it to the real rectangle.
+	// bitmap by repeating the last column; destRight still clips it to
+	// the real rectangle.
 	bw := (w + 3) &^ 3
-	bytesPP := (bpp + 7) / 8
-	rowLen := (bw*bytesPP + 3) &^ 3
-	data := make([]byte, 0, 22+rowLen*h)
-	data = binary.LittleEndian.AppendUint16(data, 0x0001) // updateType: UPDATETYPE_BITMAP
-	data = binary.LittleEndian.AppendUint16(data, 1)      // numberRectangles
-	data = binary.LittleEndian.AppendUint16(data, uint16(r.Min.X))
-	data = binary.LittleEndian.AppendUint16(data, uint16(r.Min.Y))
-	data = binary.LittleEndian.AppendUint16(data, uint16(r.Max.X-1))
-	data = binary.LittleEndian.AppendUint16(data, uint16(r.Max.Y-1))
-	data = binary.LittleEndian.AppendUint16(data, uint16(bw))
-	data = binary.LittleEndian.AppendUint16(data, uint16(h))
-	data = binary.LittleEndian.AppendUint16(data, uint16(bpp))
-	data = binary.LittleEndian.AppendUint16(data, 0) // flags: uncompressed
-	data = binary.LittleEndian.AppendUint16(data, uint16(rowLen*h))
 
-	// Uncompressed bitmap rows are stored bottom-up.
-	row := make([]byte, rowLen)
-	for y := r.Max.Y - 1; y >= r.Min.Y; y-- {
+	data := make([]byte, 22, 22+bw*h*3)
+	binary.LittleEndian.PutUint16(data[0:], 0x0001) // updateType: UPDATETYPE_BITMAP
+	binary.LittleEndian.PutUint16(data[2:], 1)      // numberRectangles
+	binary.LittleEndian.PutUint16(data[4:], uint16(r.Min.X))
+	binary.LittleEndian.PutUint16(data[6:], uint16(r.Min.Y))
+	binary.LittleEndian.PutUint16(data[8:], uint16(r.Max.X-1))
+	binary.LittleEndian.PutUint16(data[10:], uint16(r.Max.Y-1))
+	binary.LittleEndian.PutUint16(data[12:], uint16(bw))
+	binary.LittleEndian.PutUint16(data[14:], uint16(h))
+	binary.LittleEndian.PutUint16(data[16:], uint16(bpp))
+
+	// Bitmap rows are transmitted bottom-up. srcRow returns the i'th row
+	// in transmission order, padded to bw pixels.
+	padded := make([]byte, bw*4)
+	srcRow := func(i int) []byte {
+		y := r.Max.Y - 1 - i
 		src := f.Pix[y*f.Stride+r.Min.X*4 : y*f.Stride+r.Max.X*4]
-		switch bpp {
-		case 32:
-			copy(row, src)
-			for x := w; x < bw; x++ {
-				copy(row[x*4:], src[len(src)-4:])
-			}
-		case 24:
-			for x := range bw {
-				s := src[min(x, w-1)*4:]
-				row[x*3], row[x*3+1], row[x*3+2] = s[0], s[1], s[2]
-			}
-		case 16:
-			for x := range bw {
-				s := src[min(x, w-1)*4:]
-				v := uint16(s[2]>>3)<<11 | uint16(s[1]>>2)<<5 | uint16(s[0]>>3)
-				binary.LittleEndian.PutUint16(row[x*2:], v)
-			}
+		if bw == w {
+			return src
 		}
-		data = append(data, row...)
+		copy(padded, src)
+		for x := w; x < bw; x++ {
+			copy(padded[x*4:], src[len(src)-4:])
+		}
+		return padded
 	}
+
+	var flags uint16
+	if bpp == 32 {
+		flags = bitmapCompression | noBitmapCompressionHdr
+		data = planarEncode(data, bw, h, srcRow)
+	} else {
+		bytesPP := (bpp + 7) / 8
+		rowLen := (bw*bytesPP + 3) &^ 3
+		row := make([]byte, rowLen)
+		for i := range h {
+			src := srcRow(i)
+			for x := range bw {
+				s := src[x*4:]
+				switch bpp {
+				case 24:
+					row[x*3], row[x*3+1], row[x*3+2] = s[0], s[1], s[2]
+				case 16:
+					v := uint16(s[2]>>3)<<11 | uint16(s[1]>>2)<<5 | uint16(s[0]>>3)
+					binary.LittleEndian.PutUint16(row[x*2:], v)
+				}
+			}
+			data = append(data, row...)
+		}
+	}
+	binary.LittleEndian.PutUint16(data[18:], flags)
+	binary.LittleEndian.PutUint16(data[20:], uint16(len(data)-22))
 	return fastPathUpdate{code: fpUpdateBitmap, data: data}
 }

@@ -8,8 +8,10 @@ import (
 )
 
 // maxFastPathUpdate is the largest fast-path output PDU the server builds.
-// The 15-bit fast-path length field limits a single PDU to 0x7FFF bytes.
-const maxFastPathUpdate = 0x7FFF
+// The length field could express up to 0x7FFF bytes, but Microsoft
+// clients (mstsc and the macOS Windows App) disconnect with protocol
+// error 0x1204 on PDUs larger than 0x3FFF.
+const maxFastPathUpdate = 0x3FFF
 
 // Fast-path output update codes ([MS-RDPBCGR] 2.2.9.1.2.1).
 const (

@@ -474,6 +474,21 @@ untested.
   process (when run over SSH, whatever launched the SSH server).
   Without Screen Recording, SCShareableContent fails with "The user
   declined TCCs for application, window, display capture".
+  Processes started over tailcat SSH (tailcat runs in a detached
+  screen session) aren't attributed to Terminal, so they lack the
+  grant even though Terminal has it; `open -a Terminal x.command`
+  launches the server with Terminal as the responsible process.
+  macOS 15+ also periodically shows a "requesting to bypass the system
+  private window picker" alert; capture works while it's pending.
+* ScreenCaptureKit dirty rects are relative to the previous frame, so
+  with several connections each Desktop keeps its own copy and
+  accumulates dirty rects (otherwise a second client only ever gets
+  deltas over black). Verified with the Windows App and FreeRDP
+  connected at once: capture, clicks, double clicks (click state),
+  drags, scrolling, typing, Cmd (Windows key) shortcuts and clipboard
+  in both directions all work.
+* ScreenCaptureKit's first frame takes a moment; Capture waits up to
+  3s for it rather than starting the session with a placeholder.
 * The portable server (with -synth) also runs on macOS; the Mac's own
   Windows App connected to it over localhost with GFX, audio and
   Display Control working.

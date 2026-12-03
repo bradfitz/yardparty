@@ -17,6 +17,7 @@ import (
 	"errors"
 	"image"
 	"sync"
+	"time"
 	"unsafe"
 
 	"github.com/tailscale/winrdp/rdp"
@@ -27,12 +28,28 @@ var (
 	startErr  error
 )
 
-// Desktop is the macOS main display. Capture is shared by all Desktops
-// in the process.
-type Desktop struct {
+// shared is the process-wide capture state. ScreenCaptureKit reports
+// dirty regions relative to the previous copy, so they're accumulated
+// per Desktop (one per RDP connection).
+var shared struct {
 	mu    sync.Mutex
-	frame rdp.Frame
+	frame rdp.Frame // latest screen contents; Pix is nil until the first frame
 	rects []C.int
+	views map[*Desktop]bool
+}
+
+// maxViewDirty is the number of accumulated dirty regions beyond which
+// a Desktop just copies the whole frame.
+const maxViewDirty = 512
+
+// Desktop is the macOS main display.
+type Desktop struct {
+	mu    sync.Mutex // serializes Capture
+	frame rdp.Frame  // this view's copy of the screen
+
+	// Guarded by shared.mu.
+	dirty []image.Rectangle // changed since this view's last Capture
+	all   bool              // whole frame changed
 }
 
 // Permissions reports whether the process has the Screen Recording and
@@ -49,63 +66,120 @@ func New() (*Desktop, error) {
 		if e := C.macdesk_start(30); e != nil {
 			startErr = errors.New("macdesk: " + C.GoString(e))
 			C.free(unsafe.Pointer(e))
+			return
 		}
+		shared.rects = make([]C.int, 4*256)
+		shared.views = map[*Desktop]bool{}
 	})
 	if startErr != nil {
 		return nil, startErr
 	}
-	return &Desktop{rects: make([]C.int, 4*256)}, nil
+	d := &Desktop{all: true}
+	shared.mu.Lock()
+	shared.views[d] = true
+	shared.mu.Unlock()
+	return d, nil
 }
 
-// Capture returns the latest screen contents and what changed.
-func (d *Desktop) Capture() (*rdp.Frame, error) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
+// pull copies the newest captured frame into shared.frame and records
+// what changed in every view. shared.mu must be held.
+func pull() error {
+	f := &shared.frame
 	for {
 		var w, h, nrects C.int
 		var cerr *C.char
 		var dst *C.uint8_t
-		if len(d.frame.Pix) > 0 {
-			dst = (*C.uint8_t)(unsafe.Pointer(&d.frame.Pix[0]))
+		if len(f.Pix) > 0 {
+			dst = (*C.uint8_t)(unsafe.Pointer(&f.Pix[0]))
 		}
-		r := C.macdesk_frame(dst, C.int(len(d.frame.Pix)), &w, &h, &d.rects[0], C.int(len(d.rects)/4), &nrects, &cerr)
+		r := C.macdesk_frame(dst, C.int(len(f.Pix)), &w, &h, &shared.rects[0], C.int(len(shared.rects)/4), &nrects, &cerr)
 		switch r {
 		case -1:
 			err := errors.New("macdesk: capture stopped: " + C.GoString(cerr))
 			C.free(unsafe.Pointer(cerr))
-			return nil, err
+			return err
 		case 0:
-			// No frame yet; return a blank one of the last known size.
-			if d.frame.Pix == nil {
-				d.frame = rdp.Frame{Width: 64, Height: 64, Stride: 256, Pix: make([]byte, 64*256)}
-			}
-			d.frame.DirtyValid, d.frame.Dirty = true, nil
-			return &d.frame, nil
+			return nil // nothing new
 		case 2:
-			d.frame = rdp.Frame{Width: int(w), Height: int(h), Stride: int(w) * 4, Pix: make([]byte, int(w)*int(h)*4)}
+			*f = rdp.Frame{Width: int(w), Height: int(h), Stride: int(w) * 4, Pix: make([]byte, int(w)*int(h)*4)}
 			continue
 		}
-		if int(w) != d.frame.Width || int(h) != d.frame.Height {
+		if int(w) != f.Width || int(h) != f.Height {
 			// The display size changed; copy everything into a new frame.
-			d.frame = rdp.Frame{Width: int(w), Height: int(h), Stride: int(w) * 4, Pix: make([]byte, int(w)*int(h)*4)}
+			*f = rdp.Frame{Width: int(w), Height: int(h), Stride: int(w) * 4, Pix: make([]byte, int(w)*int(h)*4)}
 			continue
 		}
-		if nrects < 0 {
-			d.frame.DirtyValid, d.frame.Dirty = false, nil
-		} else {
-			d.frame.DirtyValid = true
-			d.frame.Dirty = d.frame.Dirty[:0]
+		for v := range shared.views {
+			if nrects < 0 || v.all || len(v.dirty)+int(nrects) > maxViewDirty {
+				v.all, v.dirty = true, v.dirty[:0]
+				continue
+			}
 			for i := range int(nrects) {
-				x, y, rw, rh := int(d.rects[i*4]), int(d.rects[i*4+1]), int(d.rects[i*4+2]), int(d.rects[i*4+3])
-				d.frame.Dirty = append(d.frame.Dirty, image.Rect(x, y, x+rw, y+rh))
+				x, y, rw, rh := int(shared.rects[i*4]), int(shared.rects[i*4+1]), int(shared.rects[i*4+2]), int(shared.rects[i*4+3])
+				v.dirty = append(v.dirty, image.Rect(x, y, x+rw, y+rh))
 			}
 		}
-		return &d.frame, nil
+		return nil
 	}
 }
 
+// Capture returns the latest screen contents and what changed since
+// this Desktop's previous Capture.
+func (d *Desktop) Capture() (*rdp.Frame, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	shared.mu.Lock()
+	defer shared.mu.Unlock()
+	if err := pull(); err != nil {
+		return nil, err
+	}
+	// ScreenCaptureKit takes a moment to deliver its first frame.
+	for deadline := time.Now().Add(3 * time.Second); shared.frame.Pix == nil && time.Now().Before(deadline); {
+		shared.mu.Unlock()
+		time.Sleep(20 * time.Millisecond)
+		shared.mu.Lock()
+		if err := pull(); err != nil {
+			return nil, err
+		}
+	}
+	src := &shared.frame
+	if src.Pix == nil {
+		// Still nothing; return a blank frame.
+		if d.frame.Pix == nil {
+			d.frame = rdp.Frame{Width: 64, Height: 64, Stride: 256, Pix: make([]byte, 64*256)}
+		}
+		d.frame.DirtyValid, d.frame.Dirty = true, nil
+		return &d.frame, nil
+	}
+	f := &d.frame
+	if f.Width != src.Width || f.Height != src.Height {
+		*f = rdp.Frame{Width: src.Width, Height: src.Height, Stride: src.Stride, Pix: make([]byte, len(src.Pix))}
+		d.all = true
+	}
+	if d.all {
+		copy(f.Pix, src.Pix)
+		f.DirtyValid, f.Dirty = false, nil
+	} else {
+		for _, r := range d.dirty {
+			for y := r.Min.Y; y < r.Max.Y; y++ {
+				o := y*f.Stride + r.Min.X*4
+				copy(f.Pix[o:o+r.Dx()*4], src.Pix[o:])
+			}
+		}
+		f.DirtyValid = true
+		f.Dirty = append(f.Dirty[:0], d.dirty...)
+	}
+	d.all, d.dirty = false, d.dirty[:0]
+	return f, nil
+}
+
 // Close releases the Desktop (capture keeps running for others).
-func (d *Desktop) Close() error { return nil }
+func (d *Desktop) Close() error {
+	shared.mu.Lock()
+	delete(shared.views, d)
+	shared.mu.Unlock()
+	return nil
+}
 
 // Key injects a keyboard event.
 func (d *Desktop) Key(e rdp.KeyEvent) {

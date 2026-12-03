@@ -151,7 +151,20 @@ func (c *wlConn) send(id uint32, op uint16, m *msg) error {
 // args decodes event arguments.
 type args struct {
 	b   []byte
+	fds *[]int // the connection's received file descriptor queue
 	err bool
+}
+
+// fd takes the next received file descriptor, which the caller must
+// close. It returns -1 if there is none.
+func (a *args) fd() int {
+	if a.fds == nil || len(*a.fds) == 0 {
+		a.err = true
+		return -1
+	}
+	fd := (*a.fds)[0]
+	*a.fds = (*a.fds)[1:]
+	return fd
 }
 
 func (a *args) uint() uint32 {
@@ -181,6 +194,12 @@ func (a *args) string() string {
 func (c *wlConn) readLoop() {
 	defer close(c.done)
 	var buf []byte
+	var fdq []int // received file descriptors not yet consumed
+	defer func() {
+		for _, fd := range fdq {
+			unix.Close(fd)
+		}
+	}()
 	rb := make([]byte, 64<<10)
 	oob := make([]byte, unix.CmsgSpace(4*28))
 	for {
@@ -189,15 +208,13 @@ func (c *wlConn) readLoop() {
 			c.fail(fmt.Errorf("wayland read: %w", err))
 			return
 		}
-		// No event this package handles carries a file descriptor;
-		// close any that arrive.
+		// Queue received file descriptors for the events that carry
+		// them, in order.
 		if oobn > 0 {
 			if cms, err := unix.ParseSocketControlMessage(oob[:oobn]); err == nil {
 				for _, cm := range cms {
 					if fds, err := unix.ParseUnixRights(&cm); err == nil {
-						for _, fd := range fds {
-							unix.Close(fd)
-						}
+						fdq = append(fdq, fds...)
 					}
 				}
 			}
@@ -218,7 +235,7 @@ func (c *wlConn) readLoop() {
 			h := c.handlers[id]
 			c.mu.Unlock()
 			if h != nil {
-				h(op, &args{b: buf[8:size]})
+				h(op, &args{b: buf[8:size], fds: &fdq})
 			}
 			buf = buf[size:]
 		}

@@ -40,13 +40,14 @@ type Options struct {
 
 // Interface versions this package implements.
 const (
-	verShm        = 1
-	verOutput     = 4
-	verSeat       = 1
-	verScreencopy = 3
-	verVPointer   = 2
-	verVKeyboard  = 1
-	maxFPS        = 30
+	verShm         = 1
+	verOutput      = 4
+	verSeat        = 1
+	verScreencopy  = 3
+	verVPointer    = 2
+	verVKeyboard   = 1
+	verDataControl = 1
+	maxFPS         = 30
 )
 
 // session is a connection to the compositor, shared by all Desktops
@@ -70,6 +71,8 @@ type session struct {
 	outH     int
 	depMods  uint32 // XKB modifiers held down
 	lockMods uint32 // XKB modifiers locked (Caps Lock, Num Lock)
+
+	clip *clipboard // nil if the compositor lacks wlr-data-control
 
 	refs int // Desktops using the session; guarded by sessMu
 }
@@ -145,7 +148,7 @@ func (s *session) init() error {
 	}
 	var outputs []*outputInfo
 	var omu sync.Mutex
-	var vpm, vpmVer, vkm uint32
+	var vpm, vpmVer, vkm, dcm uint32
 	for _, g := range globals {
 		var err error
 		switch g.iface {
@@ -175,6 +178,8 @@ func (s *session) init() error {
 			s.screencopy, s.scVer, err = c.bind(s.registry, g, verScreencopy, nil)
 		case "zwlr_virtual_pointer_manager_v1":
 			vpm, vpmVer, err = c.bind(s.registry, g, verVPointer, nil)
+		case "zwlr_data_control_manager_v1":
+			dcm, _, err = c.bind(s.registry, g, verDataControl, nil)
 		case "zwp_virtual_keyboard_manager_v1":
 			vkm, _, err = c.bind(s.registry, g, verVKeyboard, nil)
 		}
@@ -231,6 +236,13 @@ func (s *session) init() error {
 		}
 	} else {
 		log.Printf("wldesk: no virtual keyboard support; keyboard input disabled")
+	}
+	if dcm != 0 && s.seat != 0 {
+		if err := s.initClipboard(dcm); err != nil {
+			return err
+		}
+	} else {
+		log.Printf("wldesk: no wlr-data-control support; clipboard sharing disabled")
 	}
 	return c.roundtrip()
 }

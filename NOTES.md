@@ -532,6 +532,16 @@ untested.
   and a private XDG_RUNTIME_DIR; grim confirms screencopy works. With
   the headless backend the cursor is software-rendered into the
   output, so it shows up in captures.
-* Verified on sway 1.9 (wlroots 0.17) with FreeRDP: capture, damage
-  updates, typing with Shift and Ctrl shortcuts, clicks (focus
-  between tiled windows) and wheel scrolling.
+* Clipboard: zwlr_data_control_manager_v1 lets an unfocused client
+  read and set the selection. Offers arrive as server-created objects
+  (data_offer, then offer events listing MIME types, then selection);
+  text is read by passing a pipe's write end in receive. Setting it
+  means creating a source and answering its send events (which carry
+  an fd, so the wire layer queues received fds in order). We see our
+  own selection come back as a selection event and ignore it while our
+  source is live; wlroots cancels the old source before announcing a
+  new selection, so the ordering is reliable.
+* Verified on sway 1.9 (wlroots 0.17) and labwc 0.7 with FreeRDP:
+  capture, damage updates, typing with Shift and Ctrl shortcuts,
+  clicks (focus between tiled windows), window dragging, wheel
+  scrolling, and clipboard text both ways (with wl-copy/wl-paste).

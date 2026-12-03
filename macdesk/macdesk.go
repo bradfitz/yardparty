@@ -38,8 +38,13 @@ var shared struct {
 	mu    sync.Mutex
 	frame rdp.Frame // latest screen contents; Pix is nil until the first frame
 	rects []C.int
+	abuf  []byte // scratch buffer for audio from C
 	views map[*Desktop]bool
 }
+
+// maxViewAudio is the most audio, in bytes, buffered for a view that
+// isn't reading it (one second).
+const maxViewAudio = 48000 * 4
 
 // maxViewDirty is the number of accumulated dirty regions beyond which
 // a Desktop just copies the whole frame.
@@ -57,6 +62,7 @@ type Desktop struct {
 	// Guarded by shared.mu.
 	dirty []image.Rectangle // changed since this view's last Capture
 	all   bool              // whole frame changed
+	audio []byte            // captured audio not yet read by this view
 }
 
 // Permissions reports whether the process has the Screen Recording and
@@ -76,6 +82,7 @@ func New() (*Desktop, error) {
 			return
 		}
 		shared.rects = make([]C.int, 4*256)
+		shared.abuf = make([]byte, maxViewAudio)
 		shared.views = map[*Desktop]bool{}
 	})
 	if startErr != nil {
@@ -178,6 +185,27 @@ func (d *Desktop) Capture() (*rdp.Frame, error) {
 	}
 	d.all, d.dirty = false, d.dirty[:0]
 	return f, nil
+}
+
+// ReadAudio implements rdp.AudioSource.
+func (d *Desktop) ReadAudio() ([]byte, error) {
+	shared.mu.Lock()
+	defer shared.mu.Unlock()
+	if n := int(C.macdesk_audio((*C.uint8_t)(unsafe.Pointer(&shared.abuf[0])), C.int(len(shared.abuf)))); n > 0 {
+		for v := range shared.views {
+			v.audio = append(v.audio, shared.abuf[:n]...)
+			if over := len(v.audio) - maxViewAudio; over > 0 {
+				over = (over + 3) &^ 3 // keep whole sample frames
+				v.audio = append(v.audio[:0], v.audio[over:]...)
+			}
+		}
+	}
+	if len(d.audio) == 0 {
+		return nil, nil
+	}
+	out := bytes.Clone(d.audio)
+	d.audio = d.audio[:0]
+	return out, nil
 }
 
 // Close releases the Desktop (capture keeps running for others).

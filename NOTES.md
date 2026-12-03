@@ -492,6 +492,14 @@ untested.
   CGEventGetLocation(CGEventCreate(NULL)) its position. Rendered at one
   pixel per point to match the capture (the arrow comes out 28x40 with
   its shadow). Verified arrow and I-beam shapes in FreeRDP.
+* macOS audio: the same SCStream captures system audio
+  (capturesAudio, 48 kHz, 2 channels, excludesCurrentProcessAudio),
+  delivered as float32 non-interleaved PCM in 10ms (960-frame)
+  buffers. CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer
+  needs its size queried first; a fixed-size AudioBufferList fails
+  with -12737 (kCMSampleBufferError_ArrayTooSmall). Capture works
+  even with the output muted at volume 0. Like dirty rects, the audio
+  is fanned out per connection (capped at one second per view).
 * ScreenCaptureKit's first frame takes a moment; Capture waits up to
   3s for it rather than starting the session with a placeholder.
 * The portable server (with -synth) also runs on macOS; the Mac's own

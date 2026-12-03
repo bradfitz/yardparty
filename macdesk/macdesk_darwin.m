@@ -25,8 +25,14 @@ static int dirty[MAX_DIRTY][4]; // x, y, w, h
 static int ndirty;
 static int dirtyAll = 1;
 
+// Captured system audio as interleaved 16-bit stereo PCM at 48 kHz,
+// at most one second of it (older audio is dropped).
+#define AUDIO_CAP (48000 * 4)
+static uint8_t audioBuf[AUDIO_CAP];
+static int audioLen;
+
 static SCStream *stream;
-static dispatch_queue_t queue;
+static dispatch_queue_t queue, audioQueue;
 
 static void addDirty(int x, int y, int w, int h) {
 	if (dirtyAll) {
@@ -48,6 +54,10 @@ static void addDirty(int x, int y, int w, int h) {
 
 @implementation MacdeskOutput
 - (void)stream:(SCStream *)s didOutputSampleBuffer:(CMSampleBufferRef)sb ofType:(SCStreamOutputType)type {
+	if (type == SCStreamOutputTypeAudio) {
+		[self handleAudio:sb];
+		return;
+	}
 	if (type != SCStreamOutputTypeScreen) {
 		return;
 	}
@@ -112,6 +122,72 @@ static void addDirty(int x, int y, int w, int h) {
 	CVPixelBufferUnlockBaseAddress(pb, kCVPixelBufferLock_ReadOnly);
 }
 
+static int16_t toS16(float f) {
+	if (f >= 1.0f) {
+		return 32767;
+	}
+	if (f <= -1.0f) {
+		return -32768;
+	}
+	return (int16_t)(f * 32767.0f);
+}
+
+- (void)handleAudio:(CMSampleBufferRef)sb {
+	CMFormatDescriptionRef fd = CMSampleBufferGetFormatDescription(sb);
+	const AudioStreamBasicDescription *asbd = fd ? CMAudioFormatDescriptionGetStreamBasicDescription(fd) : NULL;
+	if (!asbd || asbd->mFormatID != kAudioFormatLinearPCM || !(asbd->mFormatFlags & kAudioFormatFlagIsFloat) || asbd->mBitsPerChannel != 32) {
+		return;
+	}
+	int channels = (int)asbd->mChannelsPerFrame;
+	int nonInterleaved = (asbd->mFormatFlags & kAudioFormatFlagIsNonInterleaved) != 0;
+	CMItemCount frames = CMSampleBufferGetNumSamples(sb);
+	if (channels < 1 || frames <= 0) {
+		return;
+	}
+	size_t ablSize = 0;
+	if (CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(sb, &ablSize, NULL, 0, NULL, NULL, kCMSampleBufferFlag_AudioBufferList_Assure16ByteAlignment, NULL) != noErr || ablSize == 0) {
+		return;
+	}
+	AudioBufferList *list = malloc(ablSize);
+	CMBlockBufferRef block = NULL;
+	if (CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(sb, NULL, list, ablSize, NULL, NULL,
+		kCMSampleBufferFlag_AudioBufferList_Assure16ByteAlignment, &block) != noErr) {
+		free(list);
+		return;
+	}
+	const float *left, *right;
+	int step;
+	if (nonInterleaved) {
+		left = list->mBuffers[0].mData;
+		right = list->mNumberBuffers > 1 ? list->mBuffers[1].mData : left;
+		step = 1;
+	} else {
+		left = list->mBuffers[0].mData;
+		right = channels > 1 ? left + 1 : left;
+		step = channels;
+	}
+	pthread_mutex_lock(&mu);
+	int need = (int)frames * 4;
+	if (need > AUDIO_CAP) {
+		need = AUDIO_CAP;
+		frames = AUDIO_CAP / 4;
+	}
+	if (audioLen + need > AUDIO_CAP) {
+		int drop = audioLen + need - AUDIO_CAP;
+		memmove(audioBuf, audioBuf + drop, audioLen - drop);
+		audioLen -= drop;
+	}
+	int16_t *out = (int16_t *)(audioBuf + audioLen);
+	for (CMItemCount i = 0; i < frames; i++) {
+		out[i * 2] = toS16(left[i * step]);
+		out[i * 2 + 1] = toS16(right[i * step]);
+	}
+	audioLen += need;
+	pthread_mutex_unlock(&mu);
+	CFRelease(block);
+	free(list);
+}
+
 - (void)stream:(SCStream *)s didStopWithError:(NSError *)error {
 	pthread_mutex_lock(&mu);
 	stopped = 1;
@@ -165,12 +241,20 @@ char *macdesk_start(int fps) {
 		cfg.showsCursor = NO;
 		cfg.minimumFrameInterval = CMTimeMake(1, fps);
 		cfg.queueDepth = 4;
+		cfg.capturesAudio = YES;
+		cfg.sampleRate = 48000;
+		cfg.channelCount = 2;
+		cfg.excludesCurrentProcessAudio = YES;
 
 		output = [[MacdeskOutput alloc] init];
 		queue = dispatch_queue_create("macdesk.capture", DISPATCH_QUEUE_SERIAL);
 		stream = [[SCStream alloc] initWithFilter:filter configuration:cfg delegate:output];
 		if (![stream addStreamOutput:output type:SCStreamOutputTypeScreen sampleHandlerQueue:queue error:&err]) {
 			return errString(err, "adding stream output");
+		}
+		audioQueue = dispatch_queue_create("macdesk.audio", DISPATCH_QUEUE_SERIAL);
+		if (![stream addStreamOutput:output type:SCStreamOutputTypeAudio sampleHandlerQueue:audioQueue error:&err]) {
+			return errString(err, "adding audio output");
 		}
 		__block NSError *startErr = nil;
 		[stream startCaptureWithCompletionHandler:^(NSError *e) {
@@ -235,6 +319,18 @@ int macdesk_frame(uint8_t *dst, int dstCap, int *w, int *h, int *rects, int maxR
 	dirtyAll = 0;
 	pthread_mutex_unlock(&mu);
 	return 1;
+}
+
+// macdesk_audio moves up to cap bytes of captured audio into dst and
+// returns the number of bytes moved.
+int macdesk_audio(uint8_t *dst, int cap) {
+	pthread_mutex_lock(&mu);
+	int n = audioLen < cap ? audioLen : cap;
+	memcpy(dst, audioBuf, n);
+	memmove(audioBuf, audioBuf + n, audioLen - n);
+	audioLen -= n;
+	pthread_mutex_unlock(&mu);
+	return n;
 }
 
 // Input.

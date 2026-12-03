@@ -13,3 +13,4 @@ char *macdesk_clip_text(void);
 long macdesk_clip_set(const char *text);
 int macdesk_has_permissions(int *screen, int *accessibility);
 int macdesk_cursor(uint8_t *buf, int cap, int *w, int *h, int *hotX, int *hotY, double *x, double *y);
+int macdesk_audio(uint8_t *dst, int cap);

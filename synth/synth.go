@@ -6,6 +6,7 @@ package synth
 import (
 	"fmt"
 	"log"
+	"math"
 	"sync"
 
 	"github.com/tailscale/winrdp/rdp"
@@ -47,6 +48,7 @@ func (d *Desktop) Capture() (*rdp.Frame, error) {
 			p[3] = 0xFF
 		}
 	}
+	d.photo(d.w-320, d.h-320, 256, 256)
 	d.fill(d.sqX-40, d.sqY-40, 80, 80, 0x20, 0x20, 0xF0)
 	d.fill(d.mx-10, d.my, 21, 1, 0xFF, 0xFF, 0xFF)
 	d.fill(d.mx, d.my-10, 1, 21, 0xFF, 0xFF, 0xFF)
@@ -219,3 +221,24 @@ func (d *Desktop) SetSize(w, h int) error {
 
 // RestoreSize implements rdp.Resizer.
 func (d *Desktop) RestoreSize() error { return d.SetSize(1280, 800) }
+
+// photo draws a static photo-like patch (smooth waves plus fine noise)
+// that the planar codec compresses poorly, to exercise RemoteFX.
+func (d *Desktop) photo(x0, y0, w, h int) {
+	f := &d.frame
+	seed := uint32(12345)
+	for y := max(y0, 0); y < min(y0+h, d.h); y++ {
+		for x := max(x0, 0); x < min(x0+w, d.w); x++ {
+			seed = seed*1664525 + 1013904223
+			n := int(seed>>27) - 16
+			fx, fy := float64(x-x0), float64(y-y0)
+			v := 128 + 50*math.Sin(fx/9) + 40*math.Cos(fy/13) + 20*math.Sin((fx+fy)/5)
+			p := f.Pix[y*f.Stride+x*4:]
+			p[2] = clamp(int(v) + n)
+			p[1] = clamp(int(v*0.85) + n)
+			p[0] = clamp(int(255-v) + n)
+		}
+	}
+}
+
+func clamp(v int) byte { return byte(max(0, min(v, 255))) }

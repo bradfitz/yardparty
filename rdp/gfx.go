@@ -282,8 +282,21 @@ func (g *gfxHandler) canSend() bool {
 	return inFlight < gfxMaxInFlight || time.Since(g.lastAckAt) > gfxAckTimeout
 }
 
-// sendFrame sends the rectangles rs of f as one GFX frame.
-func (g *gfxHandler) sendFrame(f *Frame, rs []image.Rectangle, alphaPlane bool) (int, error) {
+// rfxThreshold is the planar-encoded size, as a fraction of the raw
+// 32bpp tile, above which a tile is considered photographic and sent
+// with RemoteFX instead.
+const rfxThreshold = 0.30
+
+// frameStats describes how a frame was encoded.
+type frameStats struct {
+	bytes                 int
+	planarTiles, rfxTiles int
+}
+
+// sendFrame sends the rectangles rs (64x64-aligned tiles) of f as one
+// GFX frame: lossless planar tiles where planar compresses well, and a
+// RemoteFX message for the rest, unless useRFX is false.
+func (g *gfxHandler) sendFrame(f *Frame, rs []image.Rectangle, alphaPlane, useRFX bool) (frameStats, error) {
 	g.mu.Lock()
 	id := g.nextFrame
 	g.nextFrame++
@@ -298,13 +311,48 @@ func (g *gfxHandler) sendFrame(f *Frame, rs []image.Rectangle, alphaPlane bool) 
 	sw.u32(uint32(time.Now().UnixMilli()))
 	sw.u32(id)
 	pdus = append(pdus, gfxPDU(gfxStartFrame, sw.b)...)
+	var st frameStats
+	var rfxTiles []image.Point
+	var rfxRects []image.Rectangle
 	for _, r := range rs {
-		pdus = append(pdus, wireToSurfacePlanar(f, r, alphaPlane)...)
+		pdu := wireToSurfacePlanar(f, r, alphaPlane)
+		if useRFX && float64(len(pdu)) > rfxThreshold*float64(r.Dx()*r.Dy()*4) {
+			rfxTiles = append(rfxTiles, r.Min)
+			rfxRects = append(rfxRects, r)
+			continue
+		}
+		pdus = append(pdus, pdu...)
+		st.planarTiles++
 	}
+	for i, t := range rfxTiles {
+		pdus = append(pdus, wireToSurfaceRFX(f, t, rfxRects[i], id)...)
+	}
+	st.rfxTiles = len(rfxTiles)
 	ew := &writer{}
 	ew.u32(id)
 	pdus = append(pdus, gfxPDU(gfxEndFrame, ew.b)...)
-	return len(pdus), g.send(pdus)
+	st.bytes = len(pdus)
+	return st, g.send(pdus)
+}
+
+// wireToSurfaceRFX encodes the tile of f at t (with update region r) as
+// its own WireToSurface1 PDU using the RemoteFX (CAVIDEO) codec, with
+// the tile as the destRect. mstsc rejects (E_INVALIDARG) a single
+// CAVIDEO message carrying many tiles across a surface-sized destRect,
+// and requires the RemoteFX header blocks in every message.
+func wireToSurfaceRFX(f *Frame, t image.Point, r image.Rectangle, frameIdx uint32) []byte {
+	msg := rfxMessage(f, t.X, t.Y, 64, 64, []image.Point{{}}, []image.Rectangle{r.Sub(t)}, frameIdx, rfxDefaultQuant)
+	w := &writer{}
+	w.u16(gfxSurfaceID)
+	w.u16(gfxCodecCAVideo)
+	w.u8(gfxPixelFormatXRGB)
+	w.u16(uint16(r.Min.X))
+	w.u16(uint16(r.Min.Y))
+	w.u16(uint16(r.Max.X))
+	w.u16(uint16(r.Max.Y))
+	w.u32(uint32(len(msg)))
+	w.bytes(msg)
+	return gfxPDU(gfxWireToSurface1, w.b)
 }
 
 // wireToSurfacePlanar encodes rectangle r of f as a WireToSurface1 PDU

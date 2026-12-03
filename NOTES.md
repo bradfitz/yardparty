@@ -191,6 +191,36 @@ untested.
   A queueDepth of 0xFFFFFFFF means the client won't acknowledge.
 * mstsc answered our drdynvc version 2 capabilities with version 3.
 
+### RemoteFX in the graphics pipeline (CAVIDEO)
+
+* Tiles whose planar encoding is over 30% of raw are photographic and
+  are sent with RemoteFX instead (lossy DWT): a photo-like 64x64 tile is
+  about 7% of raw at about 37 dB PSNR; text and UI stay lossless planar.
+* mstsc rejects a CAVIDEO WireToSurface1 that carries many tiles
+  across a surface-sized destRect (event log: "GfxEventDecodingW2S1PduFailed
+  (error code 0x80070057)", disconnect reason 4360 = 0x1108), although
+  FreeRDP accepts it. One tile per WireToSurface1, with the tile as the
+  destRect and channel size 64x64, works with both.
+* mstsc also requires the RemoteFX header blocks (sync, codec versions,
+  channels, context) in every CAVIDEO message; without them it fails
+  with 0x80004005. [MS-RDPRFX] allows repeating them.
+* RLGR1 vs RLGR3 wasn't the problem (I first suspected mstsc's
+  hardware decoder only took RLGR3); we use RLGR3 anyway, which is about
+  5% larger than RLGR1.
+* RLGR details that matter: when the input ends inside a zero run, the
+  encoder must emit the full-run 0 bits, then a terminating 1 and the
+  partial run length in k bits (the decoder keeps reading 0 bits as
+  runs until it sees a 1). In RLGR3, the first value of a pair is
+  written in bits.Len(sum) bits (the spec's "ceil(log2)" comment would
+  give 0 bits for a sum of 1).
+* Samples are fixed point with 5 fractional bits (like decoders), so
+  the quantization shift for factor q is q-1 (the spec's real-valued
+  scale is 2^(q-6)). The forward low-pass lifting step uses +1 rounding
+  so it exactly inverts the decoder's even-sample step.
+* mstsc's GFX event log entries (event 1404 and 226 in the RDPClient
+  Operational log) name the failing PDU and HRESULT; much more useful
+  than the generic disconnect reason.
+
 ### Desktop size changes
 
 * Deactivation-Reactivation works with FreeRDP, mstsc and on real

@@ -672,10 +672,10 @@ func (c *conn) sendChangesGFX(prev, cur *Frame) error {
 	if len(rects) == 0 {
 		return nil
 	}
-	n, err := c.gfx.sendFrame(cur, rects, !c.s.exp("noalphaplane"))
+	st, err := c.gfx.sendFrame(cur, rects, !c.s.exp("noalphaplane"), !c.s.exp("norfx"))
 	if prev == nil {
-		c.vlogf("gfx full frame %dx%d: %d tiles, %d bytes (%.1f%% of raw 32bpp)",
-			cur.Width, cur.Height, len(rects), n, 100*float64(n)/float64(cur.Width*cur.Height*4))
+		c.vlogf("gfx full frame %dx%d: %d planar + %d RemoteFX tiles, %d bytes (%.1f%% of raw 32bpp)",
+			cur.Width, cur.Height, st.planarTiles, st.rfxTiles, st.bytes, 100*float64(st.bytes)/float64(cur.Width*cur.Height*4))
 	}
 	return err
 }

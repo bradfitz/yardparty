@@ -31,6 +31,7 @@ var (
 	logFile    = flag.String("logfile", "", "if non-empty, append logs to this file")
 	allowUsers = flag.String("allow-users", "", "comma-separated Windows accounts (user or DOMAIN\\user), besides the desktop's owner, that may connect")
 	noNLA      = flag.Bool("no-nla", false, "disable Network Level Authentication (CredSSP)")
+	tsCert     = flag.Bool("tailscale-cert", true, "present this node's Tailscale HTTPS certificate to Tailscale peers, when available")
 	expFlag    = flag.String("exp", "", "comma-separated debugging experiments")
 )
 
@@ -70,6 +71,10 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	tlsConfig := &tls.Config{Certificates: []tls.Certificate{cert}}
+	if *tsCert {
+		tlsConfig = &tls.Config{GetCertificate: (&tsCerts{fallback: &cert}).GetCertificate}
+	}
 	newServer := func(requireAuth bool) *rdp.Server {
 		var nla rdp.Authenticator
 		if requireAuth && !*noNLA {
@@ -77,7 +82,7 @@ func main() {
 		}
 		return &rdp.Server{
 			NLA:        nla,
-			TLSConfig:  &tls.Config{Certificates: []tls.Certificate{cert}},
+			TLSConfig:  tlsConfig,
 			Verbose:    *verbose,
 			Experiment: *expFlag,
 			NewSession: func(ci *rdp.ConnInfo) (rdp.Desktop, error) {

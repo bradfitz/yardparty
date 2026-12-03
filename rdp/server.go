@@ -17,7 +17,8 @@ import (
 // Server is an RDP server that shares a Desktop with clients.
 type Server struct {
 	// TLSConfig is the TLS configuration used to secure connections. It
-	// must contain a certificate.
+	// must contain a certificate or a GetCertificate func, which may use
+	// ClientHelloInfo.Conn.RemoteAddr to pick a certificate per client.
 	TLSConfig *tls.Config
 
 	// NLA, if non-nil, enables Network Level Authentication (CredSSP)
@@ -192,13 +193,30 @@ func (c *conn) serve() error {
 	if _, err := nc.Write(connectionConfirm(selected)); err != nil {
 		return err
 	}
-	c.tc = tls.Server(nc, c.s.TLSConfig)
+	// Record which certificate the handshake presents; CredSSP binds to
+	// its public key.
+	cfg := c.s.TLSConfig.Clone()
+	var presented *tls.Certificate
+	if get := cfg.GetCertificate; get != nil {
+		cfg.GetCertificate = func(hi *tls.ClientHelloInfo) (*tls.Certificate, error) {
+			cert, err := get(hi)
+			presented = cert
+			return cert, err
+		}
+	}
+	c.tc = tls.Server(nc, cfg)
 	if err := c.tc.Handshake(); err != nil {
 		return fmt.Errorf("TLS handshake: %w", err)
 	}
+	if presented == nil {
+		if len(cfg.Certificates) == 0 {
+			return errors.New("no TLS certificate")
+		}
+		presented = &cfg.Certificates[0]
+	}
 	c.br = bufio.NewReaderSize(c.tc, 64<<10)
 	if selected == protocolHybrid {
-		pub, err := subjectPublicKey(c.s.TLSConfig.Certificates[0].Certificate[0])
+		pub, err := subjectPublicKey(presented.Certificate[0])
 		if err != nil {
 			return err
 		}

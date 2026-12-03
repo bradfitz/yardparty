@@ -94,6 +94,23 @@ testing.
 * Our TLS certificate is ECDSA P-256. CredSSP's public key binding uses
   the certificate's subjectPublicKey BIT STRING contents.
 
+### TLS certificates and Tailscale
+
+* RDP clients connecting by IP send no SNI, so the certificate can't be
+  chosen by server name alone. We choose per connection in
+  GetCertificate using ClientHelloInfo.Conn.RemoteAddr: if it's a
+  Tailscale IP and LocalAPI WhoIs knows the peer, present this node's
+  cert (first of Status.CertDomains, or the SNI name if it matches one)
+  from LocalAPI CertPair; otherwise the self-signed cert.
+* CredSSP binds to the public key of the certificate actually presented
+  on that connection, so the server records it during the handshake.
+* Verified with FreeRDP `/cert:deny` against a Linux tailnet node:
+  connecting by MagicDNS name gets the Let's Encrypt cert and is
+  trusted. Not yet tested on the Windows host (its Tailscale is logged
+  out) or with NLA plus a Tailscale cert.
+* Pulling in tailscale.com/client/local grows the Windows binary from
+  about 8.4 MB to 14.5 MB.
+
 ### MCS
 
 * Channel IDs: I/O channel 1003, virtual channels 1004 and up. The user

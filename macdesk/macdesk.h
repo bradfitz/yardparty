@@ -1,0 +1,14 @@
+// C interface to the Objective-C side of macdesk.
+
+#include <stdint.h>
+
+char *macdesk_start(int fps);
+void macdesk_stop(void);
+int macdesk_frame(uint8_t *dst, int dstCap, int *w, int *h, int *rects, int maxRects, int *nrects, char **errOut);
+void macdesk_key(int keycode, int down);
+void macdesk_unicode(uint16_t ch, int down);
+void macdesk_mouse(double x, double y, int move, int button, int down, int wheel, int hwheel);
+long macdesk_clip_seq(void);
+char *macdesk_clip_text(void);
+long macdesk_clip_set(const char *text);
+int macdesk_has_permissions(int *screen, int *accessibility);

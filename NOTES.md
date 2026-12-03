@@ -464,5 +464,16 @@ untested.
   fbdev emulation and won't show the desktop; fbdesk suits console and
   framebuffer kiosk apps. A DRM/KMS or Wayland capture backend would be
   needed for the desktop.
-* macOS: not started; cgo is acceptable there for Apple frameworks
-  (ScreenCaptureKit, CGEvent), with the protocol staying in Go.
+* macOS: macdesk (cgo + Objective-C): ScreenCaptureKit capture of the
+  main display at its point size (so mouse coordinates map directly to
+  global display coordinates), copying only ScreenCaptureKit's dirty
+  rects; CGEvent input (PC scancode -> kVK table, Windows keys ->
+  Command, tracked modifier flags, click state for double clicks,
+  Unicode typing); NSPasteboard text clipboard. Needs the Screen
+  Recording and Accessibility (TCC) permissions for the responsible
+  process (when run over SSH, whatever launched the SSH server).
+  Without Screen Recording, SCShareableContent fails with "The user
+  declined TCCs for application, window, display capture".
+* The portable server (with -synth) also runs on macOS; the Mac's own
+  Windows App connected to it over localhost with GFX, audio and
+  Display Control working.

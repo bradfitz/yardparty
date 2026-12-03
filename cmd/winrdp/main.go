@@ -23,6 +23,7 @@ import (
 
 	"github.com/tailscale/winrdp/rdp"
 	"github.com/tailscale/winrdp/synth"
+	"tailscale.com/client/local"
 )
 
 var (
@@ -39,6 +40,7 @@ var (
 	captureMode = flag.String("capture", "auto", "screen capture method on Windows: auto (Desktop Duplication, falling back to GDI) or gdi")
 	debugListen = flag.String("debug-listen", "", "if non-empty, a loopback address to serve Go pprof debug handlers on")
 	synthSize   = flag.String("synth-size", "1280x800", "with --synth, the desktop size")
+	tsUsers     = flag.String("tailscale-users", "", "comma-separated Tailscale login names allowed to connect from Tailscale peers without other credentials")
 	expFlag     = flag.String("exp", "", "comma-separated debugging experiments")
 )
 
@@ -141,7 +143,7 @@ func serve(newDesktop func() (rdp.Desktop, error)) error {
 			Experiment: *expFlag + "," + defaultExp,
 			NewSession: func(ci *rdp.ConnInfo) (rdp.Desktop, error) {
 				if requireAuth {
-					if err := authenticate(ci); err != nil {
+					if err := authorize(ci); err != nil {
 						return nil, err
 					}
 				}
@@ -168,6 +170,28 @@ func serve(newDesktop func() (rdp.Desktop, error)) error {
 	log.Printf("winrdp listening on %v", ln.Addr())
 	go func() { errc <- newServer(!*noAuth).Serve(ln) }()
 	return <-errc
+}
+
+var tsLocal local.Client
+
+// authorize decides whether a connection may control the desktop: a
+// Tailscale peer whose login is in -tailscale-users is allowed
+// regardless of its RDP credentials; otherwise the platform checks
+// them.
+func authorize(ci *rdp.ConnInfo) error {
+	if *tsUsers != "" {
+		user, err := tailscaleUser(&tsLocal, ci.RemoteAddr.String())
+		if err == nil {
+			for _, u := range strings.Split(*tsUsers, ",") {
+				if u = strings.TrimSpace(u); u != "" && strings.EqualFold(u, user) {
+					log.Printf("authorized %v as Tailscale user %s", ci.RemoteAddr, user)
+					return nil
+				}
+			}
+			log.Printf("Tailscale user %s (%v) is not in -tailscale-users", user, ci.RemoteAddr)
+		}
+	}
+	return authenticate(ci)
 }
 
 func allowedUsers() []string {

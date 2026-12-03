@@ -184,3 +184,22 @@ func (t *tsCerts) prefetch() {
 		log.Printf("tailscale: prefetching certificate: %v", err)
 	}
 }
+
+// tailscaleUser returns the Tailscale login name of the peer at addr,
+// or an error if addr isn't a known Tailscale peer.
+func tailscaleUser(lc *local.Client, addr string) (string, error) {
+	ap, err := netip.ParseAddrPort(addr)
+	if err != nil || !isTailscaleIP(ap.Addr()) {
+		return "", fmt.Errorf("%v is not a Tailscale address", addr)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	who, err := lc.WhoIs(ctx, ap.String())
+	if err != nil {
+		return "", err
+	}
+	if who.UserProfile == nil {
+		return "", errors.New("peer has no user (tagged node?)")
+	}
+	return who.UserProfile.LoginName, nil
+}

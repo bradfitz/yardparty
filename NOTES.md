@@ -432,3 +432,26 @@ untested.
 * GDI DIB sections must not be freed while another goroutine may still
   be reading the frame. An earlier use-after-free crashed the server
   with an access violation in bytes.Equal.
+
+## Platform backends
+
+* The protocol (rdp), the helper protocol (deskipc) and the synthetic
+  desktop are portable Go. Each OS supplies, in cmd/winrdp/host_$GOOS.go:
+  newPlatformDesktop, authenticate, nlaAuthenticator and runSubcommand
+  (see cmd/winrdp/host.go).
+* Windows: windesk (DXGI/GDI capture, SendInput, WASAPI, clipboard,
+  display modes) plus winsvc (service, SYSTEM helper) and SSPI NLA.
+* Linux: fbdesk shares a framebuffer device (/dev/fb0, mmapped; any
+  16/24/32 bpp layout via FBIOGET_VSCREENINFO) and injects input via
+  /dev/uinput (absolute pointer + keyboard; RDP set-1 scancodes equal
+  Linux key codes for basic keys, plus a table for E0 keys). Needs
+  root (or the video group plus uinput access). Verified on an EC2 VM's
+  simpledrm console framebuffer. There's no local password check or NLA
+  on Linux yet; use -tailscale-users (authorize Tailscale peers by
+  login, via LocalAPI WhoIs) or -insecure-no-auth.
+* On modern Raspberry Pi OS with a desktop (KMS/Wayland), /dev/fb0 is
+  fbdev emulation and won't show the desktop; fbdesk suits console and
+  framebuffer kiosk apps. A DRM/KMS or Wayland capture backend would be
+  needed for the desktop.
+* macOS: not started; cgo is acceptable there for Apple frameworks
+  (ScreenCaptureKit, CGEvent), with the protocol staying in Go.

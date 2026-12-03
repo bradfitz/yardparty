@@ -435,6 +435,13 @@ func (c *conn) readLoop(activated chan struct{}) error {
 			}
 			c.vlogf("confirm active: bpp=%d size=%dx%d inputFlags=%#x multifrag=%d pointerCache=%d", ca.bpp, ca.width, ca.height, ca.inputFlags, ca.multifragMax, ca.pointerCache)
 			c.multifragMax = ca.multifragMax
+			// The client may confirm a different color depth than we
+			// demanded (the macOS Windows App confirms 16 when it plans
+			// to use the graphics pipeline); legacy bitmaps must use it.
+			if (ca.bpp == 16 || ca.bpp == 24 || ca.bpp == 32) && ca.bpp != c.sp.bpp {
+				c.vlogf("client confirmed %dbpp instead of %d", ca.bpp, c.sp.bpp)
+				c.sp.bpp = ca.bpp
+			}
 			c.vlogf("client codecs: %v surfaceCmds=%#x caps=%v", ca.codecs, ca.surfaceCmds, ca.capsSeen)
 			c.pt.cache.size = min(max(ca.pointerCache, 1), 25)
 		case pduTypeData:
@@ -569,6 +576,7 @@ func (c *conn) frameLoop(ctx context.Context) error {
 	var prev *Frame
 	var lastClipPoll time.Time
 	gfxGen := -1
+	start := time.Now()
 	t := time.NewTicker(interval)
 	defer t.Stop()
 	for {
@@ -583,6 +591,11 @@ func (c *conn) frameLoop(ctx context.Context) error {
 		// With GFX, don't capture while too many frames await the
 		// client's acknowledgement; changes accumulate meanwhile.
 		throttled := gfxOn && !c.gfx.canSend()
+		// A client that offers GFX expects no legacy bitmap updates, so
+		// give it a moment to finish the GFX handshake first.
+		if c.gfx != nil && !gfxOn && time.Since(start) < 3*time.Second {
+			throttled = true
+		}
 		if !suppressed && !throttled && !c.s.exp("noframes") {
 			if refresh {
 				prev = nil

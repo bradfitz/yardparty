@@ -190,6 +190,14 @@ untested.
   at most 3 unacknowledged frames, which bounds latency on slow links.
   A queueDepth of 0xFFFFFFFF means the client won't acknowledge.
 * mstsc answered our drdynvc version 2 capabilities with version 3.
+* The macOS Windows App disconnected with 0x200d when (a) it confirmed
+  16bpp in Confirm Active while we kept sending legacy bitmaps at the
+  24bpp we had demanded, and (b) the first full frame went out as
+  legacy bitmap updates a moment before its GFX caps arrived. The
+  server now adopts the client's confirmed color depth and holds
+  frames for up to 3s while a GFX-capable client completes the GFX
+  handshake. (That session's earlyCapabilityFlags were 0x7ad, without
+  RNS_UD_CS_WANT_32BPP_SESSION; earlier sessions sent 0x7af.)
 
 ### RemoteFX in the graphics pipeline (CAVIDEO)
 

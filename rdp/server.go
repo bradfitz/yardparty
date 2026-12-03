@@ -17,9 +17,9 @@ import (
 
 // sendBufferSize is the TCP send buffer size for client connections.
 // It bounds the latency added by queued output to about
-// sendBufferSize/bandwidth (40ms at 6 MB/s), at the cost of capping
+// sendBufferSize/bandwidth (about 170ms at 6 MB/s), at the cost of capping
 // throughput at sendBufferSize/RTT on high-latency links.
-const sendBufferSize = 256 << 10
+const sendBufferSize = 1 << 20
 
 // Server is an RDP server that shares a Desktop with clients.
 type Server struct {

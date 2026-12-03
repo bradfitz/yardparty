@@ -97,6 +97,8 @@ type conn struct {
 	vchans map[uint16]*vchannel // static virtual channels by MCS channel ID
 	clip   *cliprdr             // non-nil if clipboard sharing is active
 	dvc    *dvcManager          // non-nil if dynamic channels are active
+	gfx    *gfxHandler          // non-nil if the graphics pipeline is offered
+	early  uint16               // client's earlyCapabilityFlags
 	disp   *dispHandler         // non-nil if Display Control is offered
 
 	multifragMax uint32 // client's fast-path reassembly limit
@@ -259,6 +261,7 @@ func (c *conn) serve() error {
 	c.vlogf("client: name=%q build=%d size=%dx%d channels=%v depths=%#x early=%#x",
 		cd.clientName, cd.clientBuild, cd.width, cd.height, cd.channels, cd.supportedColorDepths, cd.earlyCapabilityFlags)
 	c.userID = uint16(firstVChannelID + len(cd.channels))
+	c.early = cd.earlyCapabilityFlags
 	c.vchans = make(map[uint16]*vchannel)
 	for i, name := range cd.channels {
 		id := uint16(firstVChannelID + i)
@@ -523,6 +526,11 @@ func (c *conn) startChannels() error {
 			}
 		case "drdynvc":
 			c.dvc = newDVCManager(c, vc)
+			// RNS_UD_CS_SUPPORT_DYNVC_GFX_PROTOCOL
+			if c.early&0x0100 != 0 && !c.s.exp("nogfx") {
+				c.gfx = &gfxHandler{c: c, nextFrame: 1}
+				c.dvc.open(gfxChannelName, c.gfx)
+			}
 			if rz, ok := c.desk.(Resizer); ok && !c.s.exp("nodisp") {
 				c.disp = &dispHandler{c: c, rz: rz}
 				c.dvc.open(dispChannelName, c.disp)
@@ -560,6 +568,7 @@ func (c *conn) frameLoop(ctx context.Context) error {
 	}
 	var prev *Frame
 	var lastClipPoll time.Time
+	gfxGen := -1
 	t := time.NewTicker(interval)
 	defer t.Stop()
 	for {
@@ -567,7 +576,14 @@ func (c *conn) frameLoop(ctx context.Context) error {
 		suppressed, refresh := c.suppressed, c.refresh
 		c.refresh = false
 		c.mu.Unlock()
-		if !suppressed && !c.s.exp("noframes") {
+		gfxOn := false
+		if c.gfx != nil {
+			gfxOn, _ = c.gfx.active()
+		}
+		// With GFX, don't capture while too many frames await the
+		// client's acknowledgement; changes accumulate meanwhile.
+		throttled := gfxOn && !c.gfx.canSend()
+		if !suppressed && !throttled && !c.s.exp("noframes") {
 			if refresh {
 				prev = nil
 			}
@@ -582,10 +598,22 @@ func (c *conn) frameLoop(ctx context.Context) error {
 				prev = nil
 				continue
 			}
-			if err := c.sendChanges(prev, f); err != nil {
+			if gfxOn {
+				if err := c.gfx.ensureSurface(f.Width, f.Height); err != nil {
+					return err
+				}
+				if _, gen := c.gfx.active(); gen != gfxGen {
+					gfxGen, prev = gen, nil // new surface: send everything
+				}
+				if err := c.sendChangesGFX(prev, f); err != nil {
+					return err
+				}
+			} else if err := c.sendChanges(prev, f); err != nil {
 				return err
 			}
 			prev = cloneFrame(prev, f)
+		}
+		if !suppressed {
 			if err := c.sendPointer(); err != nil {
 				return err
 			}
@@ -619,8 +647,12 @@ func (c *conn) resize(ctx context.Context, w, h int) error {
 	if err := c.writeIO(demandActive(c.shareID, c.sp)); err != nil {
 		return err
 	}
-	// The client may have discarded its pointer cache; start over.
+	// The client may have discarded its pointer cache and graphics
+	// pipeline state; start over.
 	c.pt = pointerTracker{cache: pointerCache{size: c.pt.cache.size}}
+	if c.gfx != nil {
+		c.gfx.resetSurface()
+	}
 	c.vlogf("reactivating: sent Deactivate All and Demand Active")
 	select {
 	case <-c.reactivated:
@@ -631,6 +663,21 @@ func (c *conn) resize(ctx context.Context, w, h int) error {
 	case <-time.After(30 * time.Second):
 		return errors.New("client did not reactivate after desktop size change")
 	}
+}
+
+// sendChangesGFX sends the tiles of cur that differ from prev as one GFX
+// frame.
+func (c *conn) sendChangesGFX(prev, cur *Frame) error {
+	rects := changedTiles(prev, cur)
+	if len(rects) == 0 {
+		return nil
+	}
+	n, err := c.gfx.sendFrame(cur, rects, !c.s.exp("noalphaplane"))
+	if prev == nil {
+		c.vlogf("gfx full frame %dx%d: %d tiles, %d bytes (%.1f%% of raw 32bpp)",
+			cur.Width, cur.Height, len(rects), n, 100*float64(n)/float64(cur.Width*cur.Height*4))
+	}
+	return err
 }
 
 func (c *conn) sendChanges(prev, cur *Frame) error {

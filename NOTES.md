@@ -170,6 +170,27 @@ untested.
   1920x1200 and disconnecting restored 2496x1664. Also verified by the
   user with the macOS Windows App.
 
+### Graphics pipeline (RDPGFX)
+
+* Clients with RNS_UD_CS_SUPPORT_DYNVC_GFX_PROTOCOL (0x100) in their
+  earlyCapabilityFlags get the "Microsoft::Windows::RDS::Graphics"
+  dynamic channel. The client speaks first (CapsAdvertise); FreeRDP
+  3.32 offers 8.0 through 10.7, mstsc 8.0 through 10.6. We confirm 10.0
+  with AVC_DISABLED (or 8.1/8.0 without AVC420), then send
+  ResetGraphics (its PDU is always exactly 340 bytes), CreateSurface
+  and MapSurfaceToOutput, then frames: StartFrame, WireToSurface1
+  tiles, EndFrame.
+* Every server-to-client GFX message must be wrapped in
+  RDP_SEGMENTED_DATA (0xE0 single or 0xE1 multipart, segments up to
+  65535 bytes) with an RDP8 bulk header byte; 0x04 (RDP8, not
+  compressed) works with FreeRDP and mstsc.
+* Planar data in WireToSurface1 is top-down (legacy bitmap updates are
+  bottom-up) and needn't be padded to a multiple of 4 pixels.
+* Clients acknowledge each frame (FrameAcknowledge); the server sends
+  at most 3 unacknowledged frames, which bounds latency on slow links.
+  A queueDepth of 0xFFFFFFFF means the client won't acknowledge.
+* mstsc answered our drdynvc version 2 capabilities with version 3.
+
 ### Desktop size changes
 
 * Deactivation-Reactivation works with FreeRDP, mstsc and on real

@@ -4,11 +4,13 @@
 package synth
 
 import (
+	"encoding/binary"
 	"fmt"
 	"image"
 	"log"
 	"math"
 	"sync"
+	"time"
 
 	"github.com/tailscale/winrdp/rdp"
 )
@@ -25,8 +27,11 @@ type Desktop struct {
 
 	scrolling bool // F7 toggles: the gradient band below y=100 scrolls up
 	yoff      int
-	frame     rdp.Frame
-	Logf      func(string, ...any)
+
+	audioAt  time.Time // audio generated up to this time
+	audioPos int       // samples generated
+	frame    rdp.Frame
+	Logf     func(string, ...any)
 }
 
 // New returns a synthetic desktop of the given size.
@@ -268,3 +273,28 @@ func (d *Desktop) photo(x0, y0, w, h int) {
 }
 
 func clamp(v int) byte { return byte(max(0, min(v, 255))) }
+
+// ReadAudio implements rdp.AudioSource with a quiet 440 Hz tone,
+// generated in real time.
+func (d *Desktop) ReadAudio() ([]byte, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	now := time.Now()
+	if d.audioAt.IsZero() {
+		d.audioAt = now
+		return nil, nil
+	}
+	n := int(now.Sub(d.audioAt).Seconds() * 48000)
+	if n <= 0 {
+		return nil, nil
+	}
+	d.audioAt = d.audioAt.Add(time.Duration(n) * time.Second / 48000)
+	out := make([]byte, 0, n*4)
+	for range n {
+		v := int16(3000 * math.Sin(2*math.Pi*440*float64(d.audioPos)/48000))
+		d.audioPos++
+		out = binary.LittleEndian.AppendUint16(out, uint16(v))
+		out = binary.LittleEndian.AppendUint16(out, uint16(v))
+	}
+	return out, nil
+}

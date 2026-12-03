@@ -41,6 +41,7 @@ const (
 	reqCloseView = 9
 	reqSetSize   = 10
 	reqRestore   = 11
+	reqAudio     = 12
 )
 
 const (
@@ -321,6 +322,16 @@ func handle(desk rdp.Desktop, views map[uint32]*viewState, typ byte, payload []b
 			}
 			e.u32(seq)
 		}
+	case reqAudio:
+		as, ok := desk.(rdp.AudioSource)
+		if !ok {
+			return nil, errors.New("desktop has no audio")
+		}
+		pcm, err := as.ReadAudio()
+		if err != nil {
+			return nil, err
+		}
+		e.b = append(e.b, pcm...)
 	case reqSetSize, reqRestore:
 		rz, ok := desk.(rdp.Resizer)
 		if !ok {
@@ -631,4 +642,13 @@ func (c *Client) SetSize(w, h int) error {
 func (c *Client) RestoreSize() error {
 	_, err := c.call(reqRestore, nil)
 	return err
+}
+
+// ReadAudio returns the remote desktop's audio since the last call.
+func (c *Client) ReadAudio() ([]byte, error) {
+	resp, err := c.call(reqAudio, nil)
+	if err != nil {
+		return nil, err
+	}
+	return append([]byte(nil), resp...), nil
 }

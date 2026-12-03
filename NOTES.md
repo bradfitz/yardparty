@@ -322,6 +322,26 @@ untested.
   GetClipboardSequenceNumber every 250ms. The sequence number returned
   after our own SetClipboardData suppresses echoing it back.
 
+### Audio (rdpsnd)
+
+* Server sends Formats (version 8, PCM 48 kHz and 44.1 kHz 16-bit
+  stereo), the client answers with its formats (indices into *its*
+  list are what wFormatNo refers to), the server sends Training, the
+  client confirms, then audio flows as Wave2 PDUs (version >= 8) or
+  WaveInfo+Wave pairs, 20 ms per block. Each block is confirmed; we
+  drop audio when more than 25 blocks (500ms) are unconfirmed rather
+  than add latency. FreeRDP (`/sound:sys:fake`) and the macOS Windows
+  App both use version 8 and confirm every block.
+* Windows capture: WASAPI loopback (AUDCLNT_STREAMFLAGS_LOOPBACK) on the
+  default render endpoint, from the SYSTEM helper in the console
+  session. The shared-mode mix format was 48 kHz stereo float32
+  (WAVE_FORMAT_EXTENSIBLE). Loopback delivers no packets during
+  silence.
+* WAVEFORMATEX is 18 bytes in C, but the equivalent Go struct is padded
+  to 20, so unsafe.Sizeof gives the wrong offset for the
+  WAVEFORMATEXTENSIBLE fields that follow it (this misdetected float
+  samples as integers).
+
 ## Windows notes
 
 * Screen capture uses the DXGI Desktop Duplication API (part of every

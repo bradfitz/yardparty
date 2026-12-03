@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"net"
 	"testing"
+	"time"
 
 	"github.com/tailscale/winrdp/rdp"
 	"github.com/tailscale/winrdp/synth"
@@ -199,5 +200,22 @@ func TestMovesRoundTrip(t *testing.T) {
 	want, _ := desk.Capture()
 	if !bytes.Equal(f.Pix, want.Pix) {
 		t.Fatal("mirror differs from desktop after moves")
+	}
+}
+
+func TestAudio(t *testing.T) {
+	a, b := net.Pipe()
+	desk := synth.New(64, 64)
+	go Serve(a, desk)
+	c := NewClient(b)
+	defer c.Close()
+	c.ReadAudio() // starts the synthetic clock
+	time.Sleep(50 * time.Millisecond)
+	pcm, err := c.ReadAudio()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pcm) < 48000*4*40/1000 || len(pcm)%4 != 0 {
+		t.Fatalf("got %d bytes of audio after 50ms", len(pcm))
 	}
 }

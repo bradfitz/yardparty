@@ -102,6 +102,8 @@ type conn struct {
 
 	vchans map[uint16]*vchannel // static virtual channels by MCS channel ID
 	clip   *cliprdr             // non-nil if clipboard sharing is active
+	snd    *rdpsnd              // non-nil if audio output is active
+	ctx    context.Context      // canceled when the connection ends
 	dvc    *dvcManager          // non-nil if dynamic channels are active
 	gfx    *gfxHandler          // non-nil if the graphics pipeline is offered
 	early  uint16               // client's earlyCapabilityFlags
@@ -369,6 +371,7 @@ func (c *conn) serve() error {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	c.ctx = ctx
 	errc := make(chan error, 2)
 	activated := make(chan struct{})
 	frameDone := make(chan struct{})
@@ -554,6 +557,13 @@ func (c *conn) startChannels() error {
 			if cb, ok := c.desk.(Clipboard); ok {
 				c.clip = newCliprdr(c, vc, cb)
 				if err := c.clip.start(); err != nil {
+					return err
+				}
+			}
+		case "rdpsnd":
+			if src, ok := c.desk.(AudioSource); ok && !c.s.exp("noaudio") {
+				c.snd = newRdpsnd(c, vc, src)
+				if err := c.snd.begin(); err != nil {
 					return err
 				}
 			}

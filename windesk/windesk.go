@@ -78,6 +78,9 @@ type Desktop struct {
 	lastCursor uintptr
 	lastShape  *rdp.PointerShape
 
+	audioOnce sync.Once
+	ac        *audioCapture
+
 	// Desktop Duplication, run on its own thread; nil if UseGDI.
 	dx      *dxgiCapturer
 	dxGen   int       // capturer generation dxFrame reflects
@@ -185,6 +188,9 @@ func (d *Desktop) Close() error {
 	d.t.do(d.teardown)
 	if d.dx != nil {
 		d.dx.close()
+	}
+	if d.ac != nil {
+		close(d.ac.stop)
 	}
 	d.t.stop()
 	return nil

@@ -207,3 +207,15 @@ func (p *proxy) RestoreSize() error {
 	}
 	return c.RestoreSize()
 }
+
+func (p *proxy) ReadAudio() ([]byte, error) {
+	c := p.client()
+	if c == nil {
+		return nil, nil // no helper right now; silence
+	}
+	pcm, err := c.ReadAudio()
+	if err != nil {
+		return nil, nil
+	}
+	return pcm, nil
+}

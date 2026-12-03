@@ -86,7 +86,16 @@ type conn struct {
 	sp      sessionParams
 	desk    Desktop
 
+	multifragMax uint32 // client's fast-path reassembly limit
+
+	// Cursor state, owned by the frame loop except for lastMouse*, which
+	// the read loop updates under mu.
+	pt pointerTracker
+
 	mu         sync.Mutex
+	lastMouse  time.Time // when the client last sent mouse input
+	lastMouseX int
+	lastMouseY int
 	suppressed bool // client asked us to stop sending output
 	refresh    bool // client asked for a full refresh
 	wake       chan struct{}
@@ -296,7 +305,7 @@ func chooseBPP(cd *clientData) int {
 // readLoop handles client PDUs after the Demand Active has been sent. It
 // closes activated once the connection finalization sequence completes.
 func (c *conn) readLoop(activated chan struct{}) error {
-	sink := deskSink{c.desk}
+	sink := deskSink{c}
 	isActive := false
 	for {
 		p, fast, hdr, err := readPDU(c.br)
@@ -335,7 +344,9 @@ func (c *conn) readLoop(activated chan struct{}) error {
 			if err != nil {
 				return err
 			}
-			c.vlogf("confirm active: bpp=%d size=%dx%d inputFlags=%#x multifrag=%d", ca.bpp, ca.width, ca.height, ca.inputFlags, ca.multifragMax)
+			c.vlogf("confirm active: bpp=%d size=%dx%d inputFlags=%#x multifrag=%d pointerCache=%d", ca.bpp, ca.width, ca.height, ca.inputFlags, ca.multifragMax, ca.pointerCache)
+			c.multifragMax = ca.multifragMax
+			c.pt.cache.size = min(max(ca.pointerCache, 1), 25)
 		case pduTypeData:
 			r.u32() // shareId
 			r.u8()  // pad
@@ -439,6 +450,9 @@ func (c *conn) frameLoop(ctx context.Context) error {
 				return err
 			}
 			prev = cloneFrame(prev, f)
+			if err := c.sendPointer(); err != nil {
+				return err
+			}
 		}
 		select {
 		case <-ctx.Done():
@@ -451,34 +465,63 @@ func (c *conn) frameLoop(ctx context.Context) error {
 
 func (c *conn) sendChanges(prev, cur *Frame) error {
 	rects := changedTiles(prev, cur)
+	us := make([]fastPathUpdate, len(rects))
+	total := 0
+	for i, r := range rects {
+		us[i] = bitmapUpdate(cur, r, c.sp.bpp)
+		total += len(us[i].data)
+	}
+	if prev == nil {
+		c.vlogf("full frame %dx%d@%dbpp: %d tiles, %d bytes (%.1f%% of raw 32bpp)",
+			cur.Width, cur.Height, c.sp.bpp, len(rects), total, 100*float64(total)/float64(cur.Width*cur.Height*4))
+	}
+	return c.sendUpdates(us)
+}
+
+// sendPointer sends any cursor shape or position changes to the client.
+func (c *conn) sendPointer() error {
+	ps, ok := c.desk.(PointerSource)
+	if !ok {
+		return nil
+	}
+	st, err := ps.Pointer()
+	if err != nil {
+		return nil // cursor info is best effort
+	}
+	c.mu.Lock()
+	idle := time.Since(c.lastMouse) > 300*time.Millisecond
+	c.pt.lastClientX, c.pt.lastClientY = c.lastMouseX, c.lastMouseY
+	c.mu.Unlock()
+	return c.sendUpdates(c.pt.updates(st, idle))
+}
+
+// sendUpdates sends fast-path updates, packing small ones into shared PDUs
+// and fragmenting large ones.
+func (c *conn) sendUpdates(us []fastPathUpdate) error {
 	var batch []fastPathUpdate
 	size := 3
-	total := 0
-	if prev == nil {
-		defer func() {
-			c.vlogf("full frame %dx%d@%dbpp: %d tiles, %d bytes (%.1f%% of raw 32bpp)",
-				cur.Width, cur.Height, c.sp.bpp, len(rects), total, 100*float64(total)/float64(cur.Width*cur.Height*4))
-		}()
-	}
 	flush := func() error {
 		if len(batch) == 0 {
 			return nil
 		}
-		pdu := fastPathPDU(batch...)
-		total += len(pdu)
-		err := c.write(pdu)
+		err := c.write(fastPathPDU(batch...))
 		batch, size = batch[:0], 3
 		return err
 	}
-	for _, r := range rects {
-		u := bitmapUpdate(cur, r, c.sp.bpp)
-		if size+3+len(u.data) > maxFastPathUpdate {
-			if err := flush(); err != nil {
-				return err
-			}
+	for _, u := range us {
+		if c.multifragMax != 0 && len(u.data) > int(c.multifragMax) {
+			c.vlogf("dropping %d byte update (type %d) larger than client limit %d", len(u.data), u.code, c.multifragMax)
+			continue
 		}
-		batch = append(batch, u)
-		size += 3 + len(u.data)
+		for _, f := range u.fragment() {
+			if size+3+len(f.data) > maxFastPathUpdate {
+				if err := flush(); err != nil {
+					return err
+				}
+			}
+			batch = append(batch, f)
+			size += 3 + len(f.data)
+		}
 	}
 	return flush()
 }
@@ -493,8 +536,17 @@ func cloneFrame(dst, src *Frame) *Frame {
 	return dst
 }
 
-type deskSink struct{ d Desktop }
+type deskSink struct{ c *conn }
 
-func (s deskSink) key(e KeyEvent)     { s.d.Key(e) }
-func (s deskSink) mouse(e MouseEvent) { s.d.Mouse(e) }
-func (s deskSink) sync(f uint32)      { s.d.SyncToggles(f) }
+func (s deskSink) key(e KeyEvent) { s.c.desk.Key(e) }
+func (s deskSink) sync(f uint32)  { s.c.desk.SyncToggles(f) }
+
+func (s deskSink) mouse(e MouseEvent) {
+	if !e.NoMove {
+		s.c.mu.Lock()
+		s.c.lastMouse = time.Now()
+		s.c.lastMouseX, s.c.lastMouseY = e.X, e.Y
+		s.c.mu.Unlock()
+	}
+	s.c.desk.Mouse(e)
+}

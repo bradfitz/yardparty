@@ -41,6 +41,28 @@ func main() {
 		log.SetOutput(f)
 		os.Stderr = f // so panics land in the log too
 	}
+	if *dumpCursor != "" {
+		d, err := newPlatformDesktop()
+		if err != nil {
+			log.Fatal(err)
+		}
+		ps, ok := d.(rdp.PointerSource)
+		if !ok {
+			log.Fatal("desktop has no cursor")
+		}
+		st, err := ps.Pointer()
+		if err != nil {
+			log.Fatal(err)
+		}
+		if st.Shape == nil {
+			log.Fatalf("no cursor shape (visible=%v)", st.Visible)
+		}
+		log.Printf("cursor %dx%d hot=%d,%d mono=%v noalpha=%v at %d,%d", st.Shape.Width, st.Shape.Height, st.Shape.HotX, st.Shape.HotY, st.Shape.BGRA == nil, st.Shape.NoAlpha, st.X, st.Y)
+		if err := writeCursorPNG(st.Shape, *dumpCursor); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	cert, err := loadOrCreateCert()
 	if err != nil {
 		log.Fatal(err)

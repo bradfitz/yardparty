@@ -276,6 +276,7 @@ type confirmActive struct {
 	bpp           int
 	width, height int
 	multifragMax  uint32
+	pointerCache  int
 	inputFlags    uint16
 	largePointer  bool
 	capsSeen      []uint16
@@ -307,6 +308,14 @@ func parseConfirmActive(p []byte) (*confirmActive, error) {
 			ca.height = int(b.u16())
 		case capInput:
 			ca.inputFlags = b.u16()
+		case capPointer:
+			b.u16() // colorPointerFlag
+			ca.pointerCache = int(b.u16())
+			if b.len() >= 2 {
+				if n := int(b.u16()); n > 0 {
+					ca.pointerCache = n
+				}
+			}
 		case capMultifragment:
 			ca.multifragMax = b.u32()
 		case capLargePointer:

@@ -70,14 +70,18 @@ type Desktop struct {
 	frame  rdp.Frame
 
 	// DrawCursor controls whether the mouse cursor is drawn into captured
-	// frames.
+	// frames. It is off by default because the RDP server sends the
+	// cursor shape to clients (see Pointer).
 	DrawCursor bool
+
+	lastCursor uintptr
+	lastShape  *rdp.PointerShape
 }
 
 // New returns a Desktop for the primary display.
 func New() (*Desktop, error) {
 	setDPIAware()
-	d := &Desktop{DrawCursor: true}
+	d := &Desktop{}
 	if err := d.setup(); err != nil {
 		d.Close()
 		return nil, err

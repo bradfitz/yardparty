@@ -18,6 +18,7 @@ type Desktop struct {
 	sqY    int
 	mx, my int
 	keys   int
+	down   bool
 	frame  rdp.Frame
 	Logf   func(string, ...any)
 }
@@ -79,8 +80,11 @@ func (d *Desktop) Mouse(e rdp.MouseEvent) {
 	if !e.NoMove {
 		d.mx, d.my = e.X, e.Y
 	}
-	if e.Button == rdp.ButtonLeft && e.Down {
-		d.sqX, d.sqY = e.X, e.Y
+	if e.Button == rdp.ButtonLeft {
+		d.down = e.Down
+		if e.Down {
+			d.sqX, d.sqY = e.X, e.Y
+		}
 	}
 	if e.Button != rdp.ButtonNone || e.Wheel != 0 {
 		d.Logf("synth: mouse %+v", e)
@@ -90,3 +94,54 @@ func (d *Desktop) Mouse(e rdp.MouseEvent) {
 func (d *Desktop) SyncToggles(flags uint32) { d.Logf("synth: sync toggles %#x", flags) }
 
 func (d *Desktop) Close() error { return nil }
+
+var (
+	ringShape = makeRing()
+	monoShape = makeMono()
+)
+
+// makeRing returns a 64x64 translucent orange ring cursor, large enough
+// that its New Pointer update must be fragmented.
+func makeRing() *rdp.PointerShape {
+	const n = 64
+	s := &rdp.PointerShape{ID: 1, Width: n, Height: n, HotX: n / 2, HotY: n / 2, BGRA: make([]byte, n*n*4)}
+	for y := range n {
+		for x := range n {
+			dx, dy := x-n/2, y-n/2
+			r2 := dx*dx + dy*dy
+			if r2 > 20*20 && r2 < 28*28 {
+				p := s.BGRA[(y*n+x)*4:]
+				p[0], p[1], p[2], p[3] = 0x00, 0x80, 0xFF, 0xC0
+			}
+		}
+	}
+	return s
+}
+
+// makeMono returns a 16x16 monochrome cursor: an inverting box with a
+// white border.
+func makeMono() *rdp.PointerShape {
+	const n = 16
+	s := &rdp.PointerShape{ID: 2, Width: n, Height: n, And: make([]byte, n*n), Xor: make([]byte, n*n)}
+	for y := range n {
+		for x := range n {
+			edge := x == 0 || y == 0 || x == n-1 || y == n-1
+			if !edge {
+				s.And[y*n+x] = 1 // invert inside
+			}
+			s.Xor[y*n+x] = 1
+		}
+	}
+	return s
+}
+
+// Pointer implements rdp.PointerSource.
+func (d *Desktop) Pointer() (rdp.PointerState, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	st := rdp.PointerState{Visible: true, X: d.mx, Y: d.my, Shape: ringShape}
+	if d.down {
+		st.Shape = monoShape
+	}
+	return st, nil
+}

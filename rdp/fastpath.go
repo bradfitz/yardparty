@@ -28,10 +28,40 @@ const (
 	fpUpdateLargePtr    = 0xC
 )
 
+// Fast-path update fragmentation values.
+const (
+	fpFragSingle = 0
+	fpFragLast   = 1
+	fpFragFirst  = 2
+	fpFragNext   = 3
+)
+
 // fastPathUpdate is one update within a fast-path output PDU.
 type fastPathUpdate struct {
 	code uint8
+	frag uint8
 	data []byte
+}
+
+// fragment splits u into fragments that each fit in their own fast-path
+// PDU. If u already fits, it returns u unchanged.
+func (u fastPathUpdate) fragment() []fastPathUpdate {
+	const max = maxFastPathUpdate - 6 // PDU header and update header
+	if len(u.data) <= max {
+		return []fastPathUpdate{u}
+	}
+	var out []fastPathUpdate
+	for off := 0; off < len(u.data); off += max {
+		f := fastPathUpdate{code: u.code, frag: fpFragNext, data: u.data[off:min(off+max, len(u.data))]}
+		switch {
+		case off == 0:
+			f.frag = fpFragFirst
+		case off+max >= len(u.data):
+			f.frag = fpFragLast
+		}
+		out = append(out, f)
+	}
+	return out
 }
 
 // fastPathPDU builds a fast-path output PDU containing updates. The caller
@@ -44,7 +74,7 @@ func fastPathPDU(updates ...fastPathUpdate) []byte {
 	b := make([]byte, 0, n)
 	b = append(b, 0x00, byte(0x80|n>>8), byte(n))
 	for _, u := range updates {
-		b = append(b, u.code&0x0F)
+		b = append(b, u.code&0x0F|u.frag<<4)
 		b = binary.LittleEndian.AppendUint16(b, uint16(len(u.data)))
 		b = append(b, u.data...)
 	}

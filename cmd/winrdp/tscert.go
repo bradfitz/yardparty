@@ -24,9 +24,11 @@ type tsCerts struct {
 	lc       local.Client
 	fallback *tls.Certificate
 
-	mu      sync.Mutex
-	cache   map[string]*tls.Certificate // by domain
-	lastErr string                      // last logged error, to avoid log spam
+	mu       sync.Mutex
+	cache    map[string]*tls.Certificate // by domain
+	fetching map[string]chan struct{}    // in-progress fetches, by domain
+	fetchErr map[string]error            // result of the last fetch, by domain
+	lastErr  string                      // last logged error, to avoid log spam
 }
 
 var (
@@ -45,7 +47,9 @@ func (t *tsCerts) GetCertificate(hi *tls.ClientHelloInfo) (*tls.Certificate, err
 	if err != nil || !isTailscaleIP(ap.Addr()) {
 		return t.fallback, nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	// Don't hold up the handshake for long: if the certificate isn't
+	// ready within a few seconds, use the fallback this time.
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	who, err := t.lc.WhoIs(ctx, ap.String())
 	if err != nil || who.Node == nil {
@@ -76,7 +80,10 @@ func (t *tsCerts) logErr(msg string) {
 }
 
 // nodeCert returns this node's certificate, for serverName if the client
-// sent it via SNI and it's one of the node's cert domains.
+// sent it via SNI and it's one of the node's cert domains. Fetching may
+// take a long time when tailscaled has to obtain a new certificate (an
+// ACME exchange with Let's Encrypt), so the fetch runs in the background
+// and nodeCert only waits for it until ctx is done.
 func (t *tsCerts) nodeCert(ctx context.Context, serverName string) (*tls.Certificate, error) {
 	st, err := t.lc.StatusWithoutPeers(ctx)
 	if err != nil {
@@ -92,16 +99,69 @@ func (t *tsCerts) nodeCert(ctx context.Context, serverName string) (*tls.Certifi
 
 	t.mu.Lock()
 	cert := t.cache[domain]
-	t.mu.Unlock()
 	// Refresh well before expiry; tailscaled renews certificates about a
 	// month ahead.
 	if cert != nil && time.Until(cert.Leaf.NotAfter) > 14*24*time.Hour {
+		t.mu.Unlock()
 		return cert, nil
 	}
+	if t.fetching == nil {
+		t.fetching = make(map[string]chan struct{})
+	}
+	done, ok := t.fetching[domain]
+	if !ok {
+		done = make(chan struct{})
+		t.fetching[domain] = done
+		go t.fetch(domain, done)
+	}
+	t.mu.Unlock()
 
+	select {
+	case <-done:
+	case <-ctx.Done():
+		if cert != nil {
+			return cert, nil // still valid, just due for a refresh
+		}
+		return nil, fmt.Errorf("certificate for %s not ready yet (fetching in background)", domain)
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if c := t.cache[domain]; c != nil {
+		return c, nil
+	}
+	return nil, fmt.Errorf("fetching certificate for %s: %v", domain, t.fetchErr[domain])
+}
+
+// fetch obtains domain's certificate from tailscaled and caches it,
+// closing done when finished.
+func (t *tsCerts) fetch(domain string, done chan struct{}) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	start := time.Now()
+	c, err := t.fetchPair(ctx, domain)
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	delete(t.fetching, domain)
+	if t.fetchErr == nil {
+		t.fetchErr = make(map[string]error)
+	}
+	t.fetchErr[domain] = err
+	if err == nil {
+		if t.cache == nil {
+			t.cache = make(map[string]*tls.Certificate)
+		}
+		t.cache[domain] = c
+		log.Printf("tailscale: got certificate for %s in %v (expires %v)", domain, time.Since(start).Round(time.Millisecond), c.Leaf.NotAfter.Format(time.DateOnly))
+	} else {
+		log.Printf("tailscale: fetching certificate for %s: %v", domain, err)
+	}
+	close(done)
+}
+
+func (t *tsCerts) fetchPair(ctx context.Context, domain string) (*tls.Certificate, error) {
 	certPEM, keyPEM, err := t.lc.CertPair(ctx, domain)
 	if err != nil {
-		return nil, fmt.Errorf("fetching certificate for %s: %w", domain, err)
+		return nil, err
 	}
 	c, err := tls.X509KeyPair(certPEM, keyPEM)
 	if err != nil {
@@ -112,11 +172,15 @@ func (t *tsCerts) nodeCert(ctx context.Context, serverName string) (*tls.Certifi
 			return nil, err
 		}
 	}
-	t.mu.Lock()
-	if t.cache == nil {
-		t.cache = make(map[string]*tls.Certificate)
-	}
-	t.cache[domain] = &c
-	t.mu.Unlock()
 	return &c, nil
+}
+
+// prefetch starts fetching this node's certificate at startup so that it
+// is usually ready by the time the first Tailscale peer connects.
+func (t *tsCerts) prefetch() {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if _, err := t.nodeCert(ctx, ""); err != nil {
+		log.Printf("tailscale: prefetching certificate: %v", err)
+	}
 }

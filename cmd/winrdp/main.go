@@ -73,7 +73,9 @@ func main() {
 	}
 	tlsConfig := &tls.Config{Certificates: []tls.Certificate{cert}}
 	if *tsCert {
-		tlsConfig = &tls.Config{GetCertificate: (&tsCerts{fallback: &cert}).GetCertificate}
+		tc := &tsCerts{fallback: &cert}
+		go tc.prefetch()
+		tlsConfig = &tls.Config{GetCertificate: tc.GetCertificate}
 	}
 	newServer := func(requireAuth bool) *rdp.Server {
 		var nla rdp.Authenticator

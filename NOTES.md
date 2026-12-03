@@ -72,10 +72,10 @@ computed value.
 
 ### NLA (CredSSP)
 
-**Status: a successful NLA logon is untested.** Only the failure path
-(FreeRDP with a wrong password gets ERRCONNECT_LOGON_FAILURE) has been
-verified. A successful logon via mstsc or the Windows App still needs
-testing.
+**Status:** a successful NLA logon (CredSSP v6) is verified with the
+macOS Windows App. The failure path is verified with FreeRDP (wrong
+password gives ERRCONNECT_LOGON_FAILURE). A successful mstsc NLA logon
+is still untested.
 
 * We select PROTOCOL_HYBRID (not HYBRID_EX, which would also need the
   Early User Authorization Result PDU) when the client offers it.
@@ -106,8 +106,15 @@ testing.
   on that connection, so the server records it during the handshake.
 * Verified with FreeRDP `/cert:deny` against a Linux tailnet node:
   connecting by MagicDNS name gets the Let's Encrypt cert and is
-  trusted. Not yet tested on the Windows host (its Tailscale is logged
-  out) or with NLA plus a Tailscale cert.
+  trusted. On the Windows host, the macOS Windows App connecting to
+  tsurf.corp.ts.net got the Tailscale cert and completed NLA with it.
+* The first CertPair on a node that never had a certificate took 34s
+  (ACME issuance), longer than a client will wait in the TLS handshake.
+  So certificates are fetched in the background (and prefetched at
+  startup), and a handshake waits at most 3s before falling back to the
+  self-signed cert.
+* The Windows App connects to both the IPv4 and IPv6 Tailscale address
+  in parallel and drops the loser right after the X.224 request.
 * Pulling in tailscale.com/client/local grows the Windows binary from
   about 8.4 MB to 14.5 MB.
 
@@ -150,6 +157,11 @@ testing.
   after our own SetClipboardData suppresses echoing it back.
 
 ## Windows notes
+
+* A *disconnected* session (for example after its Microsoft RDP client
+  disconnects) has no display, so GDI capture returns black. On
+  Windows Home the session is on the console, so this mostly matters
+  for testing on Pro machines.
 
 * A process started over SSH (tailcat's no-auth-ssh) runs in the
   interactive session (session 1), so GDI capture and SendInput work

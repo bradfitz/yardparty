@@ -167,7 +167,8 @@ untested.
   modes), which triggers Deactivation-Reactivation. The original mode
   is restored (ChangeDisplaySettings(NULL)) when that client
   disconnects. Verified on the test host: a 1950x1230 request selected
-  1920x1200 and disconnecting restored 2496x1664.
+  1920x1200 and disconnecting restored 2496x1664. Also verified by the
+  user with the macOS Windows App.
 
 ### Desktop size changes
 
@@ -250,6 +251,9 @@ untested.
   so a helper restart on a console session change doesn't drop RDP
   connections: the service's proxy desktop serves the last frame until
   the new helper connects, then pulls a full frame from it.
+* Verified on the test host with the macOS Windows App: signing out and
+  back in (a new console session, so a new helper) keeps the RDP
+  connection open.
 * UAC works through the service: an elevation prompt raised by a
   process in the user's session appears on the secure desktop, is
   captured, and a remote click on Yes goes through, all within one RDP

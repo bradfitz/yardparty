@@ -17,17 +17,33 @@ func planarDecode(t *testing.T, b []byte, width, height int) []byte {
 	}
 	hdr := b[0]
 	b = b[1:]
-	if hdr&planarNoAlpha == 0 || hdr&0x0F != 0 {
+	if hdr&0x0F != 0 {
 		t.Fatalf("unexpected format header %#x", hdr)
 	}
-	out := make([]byte, 0, 3*width*height)
-	if hdr&planarRLE == 0 {
-		if len(b) != 3*width*height+1 {
-			t.Fatalf("raw stream length %d, want %d", len(b), 3*width*height+1)
-		}
-		return append(out, b[:3*width*height]...)
+	planes := 4
+	if hdr&planarNoAlpha != 0 {
+		planes = 3
 	}
-	for range 3 {
+	n := width * height
+	out := make([]byte, 0, planes*n)
+	defer func() {
+		// Check the alpha plane, if any, and strip it.
+		if planes == 4 && len(out) == 4*n {
+			for i, v := range out[:n] {
+				if v != 0xFF {
+					t.Fatalf("alpha[%d] = %#x, want 0xff", i, v)
+				}
+			}
+		}
+	}()
+	if hdr&planarRLE == 0 {
+		if len(b) != planes*n+1 {
+			t.Fatalf("raw stream length %d, want %d", len(b), planes*n+1)
+		}
+		out = append(out, b[:planes*n]...)
+		return out[(planes-3)*n:]
+	}
+	for range planes {
 		var prev []byte
 		for i := range height {
 			line := make([]byte, 0, width)
@@ -79,7 +95,7 @@ func planarDecode(t *testing.T, b []byte, width, height int) []byte {
 	if len(b) != 0 {
 		t.Fatalf("%d trailing bytes", len(b))
 	}
-	return out
+	return out[(planes-3)*n:]
 }
 
 func TestPlanarRoundTrip(t *testing.T) {
@@ -107,32 +123,34 @@ func TestPlanarRoundTrip(t *testing.T) {
 	sizes := [][2]int{{1, 1}, {4, 4}, {64, 64}, {17, 5}, {64, 1}, {1, 64}, {48, 33}, {100, 3}}
 	for name, g := range gens {
 		for _, sz := range sizes {
-			w, h := sz[0], sz[1]
-			t.Run(fmt.Sprintf("%s/%dx%d", name, w, h), func(t *testing.T) {
-				rows := make([][]byte, h)
-				want := make([]byte, 3*w*h)
-				for y := range h {
-					rows[y] = make([]byte, 4*w)
-					for x := range w {
-						c := g(x, y)
-						rows[y][x*4+0] = c[2] // B
-						rows[y][x*4+1] = c[1] // G
-						rows[y][x*4+2] = c[0] // R
-						rows[y][x*4+3] = 0xFF
-						want[0*w*h+y*w+x] = c[0]
-						want[1*w*h+y*w+x] = c[1]
-						want[2*w*h+y*w+x] = c[2]
+			for _, alpha := range []bool{false, true} {
+				w, h := sz[0], sz[1]
+				t.Run(fmt.Sprintf("%s/%dx%d/alpha=%v", name, w, h, alpha), func(t *testing.T) {
+					rows := make([][]byte, h)
+					want := make([]byte, 3*w*h)
+					for y := range h {
+						rows[y] = make([]byte, 4*w)
+						for x := range w {
+							c := g(x, y)
+							rows[y][x*4+0] = c[2] // B
+							rows[y][x*4+1] = c[1] // G
+							rows[y][x*4+2] = c[0] // R
+							rows[y][x*4+3] = 0xFF
+							want[0*w*h+y*w+x] = c[0]
+							want[1*w*h+y*w+x] = c[1]
+							want[2*w*h+y*w+x] = c[2]
+						}
 					}
-				}
-				enc := planarEncode(nil, w, h, func(i int) []byte { return rows[i] })
-				got := planarDecode(t, enc, w, h)
-				if !bytes.Equal(got, want) {
-					t.Fatalf("round trip mismatch")
-				}
-				if name == "solid" && w >= 16 && h >= 16 && len(enc) > w*h/4 {
-					t.Errorf("solid %dx%d encoded to %d bytes; RLE not effective", w, h, len(enc))
-				}
-			})
+					enc := planarEncode(nil, w, h, alpha, func(i int) []byte { return rows[i] })
+					got := planarDecode(t, enc, w, h)
+					if !bytes.Equal(got, want) {
+						t.Fatalf("round trip mismatch")
+					}
+					if name == "solid" && w >= 16 && h >= 16 && len(enc) > w*h/3 {
+						t.Errorf("solid %dx%d encoded to %d bytes; RLE not effective", w, h, len(enc))
+					}
+				})
+			}
 		}
 	}
 }

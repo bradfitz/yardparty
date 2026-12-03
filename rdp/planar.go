@@ -4,9 +4,9 @@ package rdp
 // Stream ("planar" codec) from [MS-RDPEGDI] 2.2.2.5.1 and 3.1.9, which
 // Microsoft clients require for 32bpp bitmap updates.
 //
-// The encoder splits a bitmap into R, G and B planes (no alpha plane, no
-// color loss reduction), delta-encodes each scanline against the one
-// before it, and run-length encodes the result.
+// The encoder splits a bitmap into alpha (always opaque), R, G and B
+// planes with no color loss reduction, delta-encodes each scanline
+// against the one before it, and run-length encodes the result.
 
 // Planar format header bits.
 const (
@@ -17,19 +17,33 @@ const (
 // planarEncode encodes a width x height BGRX bitmap whose rows are given
 // by row(i) for i in [0, height), in transmission order. It appends the
 // RDP 6.0 bitmap stream to dst.
-func planarEncode(dst []byte, width, height int, row func(i int) []byte) []byte {
-	raw := 1 + 3*width*height + 1
+//
+// If alpha is true, the stream includes an (opaque) alpha plane. That
+// costs only a few bytes per scanline, but the macOS Windows App renders
+// red and blue swapped without it.
+func planarEncode(dst []byte, width, height int, alpha bool, row func(i int) []byte) []byte {
+	channels := []int{2, 1, 0} // R, G, B within BGRX
+	hdr := byte(planarRLE | planarNoAlpha)
+	if alpha {
+		channels = []int{-1, 2, 1, 0}
+		hdr = planarRLE
+	}
+	raw := 1 + len(channels)*width*height + 1
 	start := len(dst)
-	dst = append(dst, planarRLE|planarNoAlpha)
+	dst = append(dst, hdr)
 
 	plane := make([]byte, width)
 	prev := make([]byte, width)
 	delta := make([]byte, width)
-	for _, ch := range [3]int{2, 1, 0} { // R, G, B within BGRX
+	for _, ch := range channels {
 		for i := range height {
 			src := row(i)
 			for x := range width {
-				plane[x] = src[x*4+ch]
+				if ch < 0 {
+					plane[x] = 0xFF
+				} else {
+					plane[x] = src[x*4+ch]
+				}
 			}
 			if i == 0 {
 				dst = rleScanline(dst, plane)
@@ -41,7 +55,7 @@ func planarEncode(dst []byte, width, height int, row func(i int) []byte) []byte 
 			}
 			plane, prev = prev, plane
 			if len(dst)-start >= raw {
-				return planarEncodeRaw(dst[:start], width, height, row)
+				return planarEncodeRaw(dst[:start], width, height, alpha, row)
 			}
 		}
 	}
@@ -50,8 +64,15 @@ func planarEncode(dst []byte, width, height int, row func(i int) []byte) []byte 
 
 // planarEncodeRaw encodes the bitmap as uncompressed planes, used when RLE
 // does not help.
-func planarEncodeRaw(dst []byte, width, height int, row func(i int) []byte) []byte {
-	dst = append(dst, planarNoAlpha)
+func planarEncodeRaw(dst []byte, width, height int, alpha bool, row func(i int) []byte) []byte {
+	if alpha {
+		dst = append(dst, 0)
+		for range width * height {
+			dst = append(dst, 0xFF)
+		}
+	} else {
+		dst = append(dst, planarNoAlpha)
+	}
 	for _, ch := range [3]int{2, 1, 0} {
 		for i := range height {
 			src := row(i)

@@ -465,11 +465,13 @@ func (c *conn) frameLoop(ctx context.Context) error {
 
 func (c *conn) sendChanges(prev, cur *Frame) error {
 	rects := changedTiles(prev, cur)
-	us := make([]fastPathUpdate, len(rects))
+	var us []fastPathUpdate
 	total := 0
-	for i, r := range rects {
-		us[i] = bitmapUpdate(cur, r, c.sp.bpp)
-		total += len(us[i].data)
+	for _, r := range rects {
+		for _, u := range bitmapUpdates(cur, r, c.sp.bpp, !c.s.exp("noalphaplane")) {
+			total += len(u.data)
+			us = append(us, u)
+		}
 	}
 	if prev == nil {
 		c.vlogf("full frame %dx%d@%dbpp: %d tiles, %d bytes (%.1f%% of raw 32bpp)",

@@ -5,4 +5,5 @@
 set -euo pipefail
 : "${TC_ADDR:?set TC_ADDR to the tailcat address of the Windows host}"
 wait=${WAIT:-8}
-tailcat ssh "$TC_ADDR" "Stop-Process -Name mstsc -EA SilentlyContinue; \$t=(Get-Date).AddSeconds(-1); \$n=(Get-Content C:\\Users\\bradfitz\\winrdp.log).Count; Start-Process mstsc -ArgumentList '/v:127.0.0.1:3391','/w:1280','/h:800'; Start-Sleep $wait; Get-Content C:\\Users\\bradfitz\\winrdp.log | Select -Skip \$n | Select-String -NotMatch 'channel join'; Get-WinEvent -LogName Microsoft-Windows-TerminalServices-RDPClient/Operational -MaxEvents 30 | ? TimeCreated -gt \$t | sort TimeCreated | % { \$_.TimeCreated.ToString('HH:mm:ss') + ' ' + \$_.Id + ' ' + \$_.Message }" </dev/null
+port=${PORT:-3391}
+tailcat ssh "$TC_ADDR" "Stop-Process -Name mstsc -EA SilentlyContinue; \$t=(Get-Date).AddSeconds(-1); \$n=(Get-Content C:\\Users\\bradfitz\\winrdp.log).Count; Start-Process mstsc -ArgumentList '/v:127.0.0.1:$port','/w:1280','/h:800'; Start-Sleep $wait; Get-Content C:\\Users\\bradfitz\\winrdp.log | Select -Skip \$n | Select-String -NotMatch 'channel join'; Get-WinEvent -LogName Microsoft-Windows-TerminalServices-RDPClient/Operational -MaxEvents 30 | ? TimeCreated -gt \$t | sort TimeCreated | % { \$_.TimeCreated.ToString('HH:mm:ss') + ' ' + \$_.Id + ' ' + \$_.Message }" </dev/null

@@ -40,6 +40,20 @@ func tileEqual(a, b *Frame, r image.Rectangle) bool {
 	return true
 }
 
+// bitmapUpdates encodes the rectangle r of f as one or more fast-path
+// bitmap updates, splitting it into horizontal strips if its encoding
+// would not fit in a single fast-path PDU.
+func bitmapUpdates(f *Frame, r image.Rectangle, bpp int, alphaPlane bool) []fastPathUpdate {
+	u := bitmapUpdate(f, r, bpp, alphaPlane)
+	if len(u.data)+6 <= maxFastPathUpdate || r.Dy() < 2 {
+		return []fastPathUpdate{u}
+	}
+	mid := r.Min.Y + r.Dy()/2
+	top := image.Rect(r.Min.X, r.Min.Y, r.Max.X, mid)
+	bot := image.Rect(r.Min.X, mid, r.Max.X, r.Max.Y)
+	return append(bitmapUpdates(f, top, bpp, alphaPlane), bitmapUpdates(f, bot, bpp, alphaPlane)...)
+}
+
 // TS_BITMAP_DATA flags.
 const (
 	bitmapCompression      = 0x0001
@@ -49,7 +63,7 @@ const (
 // bitmapUpdate encodes the rectangle r of f as a fast-path bitmap update
 // containing one TS_BITMAP_DATA at the given color depth. 32bpp bitmaps
 // are planar-compressed; lower depths are sent uncompressed.
-func bitmapUpdate(f *Frame, r image.Rectangle, bpp int) fastPathUpdate {
+func bitmapUpdate(f *Frame, r image.Rectangle, bpp int, alphaPlane bool) fastPathUpdate {
 	w, h := r.Dx(), r.Dy()
 	// Clients expect bitmap widths to be a multiple of 4 pixels. Pad the
 	// bitmap by repeating the last column; destRight still clips it to
@@ -86,7 +100,7 @@ func bitmapUpdate(f *Frame, r image.Rectangle, bpp int) fastPathUpdate {
 	var flags uint16
 	if bpp == 32 {
 		flags = bitmapCompression | noBitmapCompressionHdr
-		data = planarEncode(data, bw, h, srcRow)
+		data = planarEncode(data, bw, h, alphaPlane, srcRow)
 	} else {
 		bytesPP := (bpp + 7) / 8
 		rowLen := (bw*bytesPP + 3) &^ 3

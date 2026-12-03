@@ -16,10 +16,13 @@ func TestBitmapUpdateFitsPDU(t *testing.T) {
 		f.Pix[i] = byte(rng.Uint32())
 	}
 	for _, bpp := range []int{16, 24, 32} {
-		for _, r := range changedTiles(nil, f) {
-			u := bitmapUpdate(f, r, bpp)
-			if n := len(fastPathPDU(u)); n > maxFastPathUpdate {
-				t.Errorf("bpp %d tile %v: PDU is %d bytes, max %d", bpp, r, n, maxFastPathUpdate)
+		for _, alpha := range []bool{false, true} {
+			for _, r := range changedTiles(nil, f) {
+				for _, u := range bitmapUpdates(f, r, bpp, alpha) {
+					if n := len(fastPathPDU(u)); n > maxFastPathUpdate {
+						t.Errorf("bpp %d alpha %v tile %v: PDU is %d bytes, max %d", bpp, alpha, r, n, maxFastPathUpdate)
+					}
+				}
 			}
 		}
 	}

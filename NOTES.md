@@ -527,13 +527,20 @@ untested.
   events: without an explicit modifiers request, Shift+1 types "1".
   wldesk tracks depressed and locked XKB modifiers (Shift 0x1, Lock
   0x2, Control 0x4, Mod1/Alt 0x8, Mod2/NumLock 0x10, Mod4/Super 0x40).
-* NEEDS TESTING on real hardware: so far wldesk has only run against
-  headless sway and labwc on a server. Test on a Raspberry Pi running
-  Raspberry Pi OS's desktop (labwc), checking real outputs (hardware
-  cursor, scaling, rotation, multiple monitors), the screencopy buffer
-  format the GPU renderer offers, and input latency. The user plans to
-  provide Pi access. fbdesk was tested only on an EC2 console
-  framebuffer, so it should be tried on the Pi's console too.
+* Tested on a Raspberry Pi 4 (Raspberry Pi OS on Debian 13, labwc
+  0.20.2 with wlroots 0.20.2, 1600x900 HDMI) on 2026-12-03: wldesk
+  captured the real desktop on the first try (running as the desktop
+  user with XDG_RUNTIME_DIR=/run/user/1000 and WAYLAND_DISPLAY=wayland-0),
+  and typing, clicks, window dragging and clipboard both ways worked.
+  The first full frame took 132ms to encode on the Pi 4; later updates
+  1 to 35ms. The test link was relayed at about 16 KB/s, so latency and
+  frame rates from that session say nothing about real performance;
+  measure again on a LAN. Still untested: scaled or rotated outputs,
+  multiple monitors.
+* fbdesk on the same Pi: with the desktop running on VT 7, chvt 2 shows
+  the text console in /dev/fb0 (16bpp RGB565 at 1600x900 under KMS
+  fbdev emulation), and fbdesk shared it, with uinput typing at the
+  login prompt.
 * Testing without a GPU or display: run sway headless with
   WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman
   and a private XDG_RUNTIME_DIR; grim confirms screencopy works. With

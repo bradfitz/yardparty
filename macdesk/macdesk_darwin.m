@@ -385,3 +385,66 @@ int macdesk_has_permissions(int *screen, int *accessibility) {
 	*accessibility = AXIsProcessTrusted() ? 1 : 0;
 	return 0;
 }
+
+// Cursor.
+
+// macdesk_cursor reports the cursor position in global display points
+// and renders the current system cursor into buf as top-down BGRA with
+// straight alpha, at one pixel per point to match the captured frames.
+// It returns 1 if buf holds a shape, 0 if there is no cursor image and
+// 2 if buf is too small for *w x *h.
+int macdesk_cursor(uint8_t *buf, int cap, int *w, int *h, int *hotX, int *hotY, double *x, double *y) {
+	@autoreleasepool {
+		CGEventRef ev = CGEventCreate(NULL);
+		if (ev) {
+			CGPoint p = CGEventGetLocation(ev);
+			*x = p.x;
+			*y = p.y;
+			CFRelease(ev);
+		}
+		NSCursor *cur = [NSCursor currentSystemCursor];
+		NSImage *img = cur.image;
+		if (!img) {
+			return 0;
+		}
+		int cw = (int)ceil(img.size.width), ch = (int)ceil(img.size.height);
+		if (cw <= 0 || ch <= 0) {
+			return 0;
+		}
+		*w = cw;
+		*h = ch;
+		*hotX = (int)cur.hotSpot.x;
+		*hotY = (int)cur.hotSpot.y;
+		if (cap < cw * ch * 4) {
+			return 2;
+		}
+		memset(buf, 0, (size_t)cw * ch * 4);
+		CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+		CGContextRef ctx = CGBitmapContextCreate(buf, cw, ch, 8, cw * 4, cs,
+			kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
+		CGColorSpaceRelease(cs);
+		if (!ctx) {
+			return 0;
+		}
+		NSRect r = NSMakeRect(0, 0, cw, ch);
+		CGImageRef cg = [img CGImageForProposedRect:&r context:nil hints:nil];
+		if (!cg) {
+			CGContextRelease(ctx);
+			return 0;
+		}
+		CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
+		CGContextDrawImage(ctx, CGRectMake(0, 0, cw, ch), cg);
+		CGContextRelease(ctx);
+		// Bitmap contexts are top-down in memory; undo premultiplication.
+		for (int i = 0; i < cw * ch; i++) {
+			uint8_t *px = buf + i * 4;
+			int a = px[3];
+			if (a != 0 && a != 255) {
+				px[0] = (uint8_t)MIN(255, px[0] * 255 / a);
+				px[1] = (uint8_t)MIN(255, px[1] * 255 / a);
+				px[2] = (uint8_t)MIN(255, px[2] * 255 / a);
+			}
+		}
+		return 1;
+	}
+}

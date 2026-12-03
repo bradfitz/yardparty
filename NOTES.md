@@ -487,6 +487,11 @@ untested.
   connected at once: capture, clicks, double clicks (click state),
   drags, scrolling, typing, Cmd (Windows key) shortcuts and clipboard
   in both directions all work.
+* macOS cursor shapes: [NSCursor currentSystemCursor] returns the
+  system-wide cursor (from any app, even in a windowless process), and
+  CGEventGetLocation(CGEventCreate(NULL)) its position. Rendered at one
+  pixel per point to match the capture (the arrow comes out 28x40 with
+  its shadow). Verified arrow and I-beam shapes in FreeRDP.
 * ScreenCaptureKit's first frame takes a moment; Capture waits up to
   3s for it rather than starting the session with a placeholder.
 * The portable server (with -synth) also runs on macOS; the Mac's own

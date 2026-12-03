@@ -14,7 +14,10 @@ package macdesk
 import "C"
 
 import (
+	"bytes"
 	"errors"
+	"fmt"
+	"hash/fnv"
 	"image"
 	"sync"
 	"time"
@@ -46,6 +49,10 @@ const maxViewDirty = 512
 type Desktop struct {
 	mu    sync.Mutex // serializes Capture
 	frame rdp.Frame  // this view's copy of the screen
+
+	cmu   sync.Mutex        // guards cbuf and shape
+	cbuf  []byte            // cursor rendering buffer
+	shape *rdp.PointerShape // last cursor shape
 
 	// Guarded by shared.mu.
 	dirty []image.Rectangle // changed since this view's last Capture
@@ -195,6 +202,44 @@ func (d *Desktop) Key(e rdp.KeyEvent) {
 // Mouse injects a pointer event.
 func (d *Desktop) Mouse(e rdp.MouseEvent) {
 	C.macdesk_mouse(C.double(e.X), C.double(e.Y), boolInt(!e.NoMove), C.int(e.Button), boolInt(e.Down), C.int(e.Wheel), C.int(e.HWheel))
+}
+
+// Pointer implements rdp.PointerSource.
+func (d *Desktop) Pointer() (rdp.PointerState, error) {
+	d.cmu.Lock()
+	defer d.cmu.Unlock()
+	for {
+		var w, h, hx, hy C.int
+		var x, y C.double
+		var buf *C.uint8_t
+		if len(d.cbuf) > 0 {
+			buf = (*C.uint8_t)(unsafe.Pointer(&d.cbuf[0]))
+		}
+		r := C.macdesk_cursor(buf, C.int(len(d.cbuf)), &w, &h, &hx, &hy, &x, &y)
+		st := rdp.PointerState{Visible: true, X: int(x), Y: int(y)}
+		switch r {
+		case 0:
+			return st, nil
+		case 2:
+			d.cbuf = make([]byte, int(w)*int(h)*4)
+			continue
+		}
+		pix := d.cbuf[:int(w)*int(h)*4]
+		hash := fnv.New64a()
+		hash.Write(pix)
+		fmt.Fprint(hash, w, h, hx, hy)
+		id := hash.Sum64()
+		if d.shape == nil || d.shape.ID != id {
+			d.shape = &rdp.PointerShape{
+				ID:    id,
+				Width: int(w), Height: int(h),
+				HotX: int(hx), HotY: int(hy),
+				BGRA: bytes.Clone(pix),
+			}
+		}
+		st.Shape = d.shape
+		return st, nil
+	}
 }
 
 // SyncToggles is a no-op on macOS.

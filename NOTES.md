@@ -12,6 +12,16 @@ added to the relevant section.
 | mstsc.exe | Windows 11 26200 (client build 26100) | Reference client. Run it on the test host against a loopback listener; see `scripts/mstsc-test.sh`. |
 | Windows App (macOS) | client build 68483 | Reports itself as client name e.g. "bradm4". |
 
+## Testing quirks
+
+* FreeRDP under Xvfb driven by `xdotool mousemove` sends the pointer
+  position from *before* each warp, so the server always appears one
+  move behind. It's the client: `-exp logmouse` shows what arrives.
+  Clicks carry their own coordinates and are fine.
+* The SSH-over-tailcat test tunnel is DERP-relayed (about 1.2 MB/s),
+  so the first full frame of a large desktop takes a few seconds;
+  wait before sending input.
+
 ## Debugging Microsoft clients
 
 * mstsc logs connection progress and disconnect reasons to the
@@ -183,6 +193,13 @@ is still untested.
 * A *disconnected* session (for example after its Microsoft RDP client
   disconnects) has no display, so GDI capture returns black too.
 
+* Each thread is attached to one desktop (Default, or Winlogon for the
+  lock screen, UAC and logon UI), and GDI capture, GetCursorInfo and
+  SendInput only work on the thread's own desktop. windesk runs all of
+  a Desktop's Win32 calls on one locked OS thread that follows the input
+  desktop (OpenInputDesktop + SetThreadDesktop) and rebuilds its GDI
+  state after a switch. As a normal user, OpenInputDesktop fails while
+  Winlogon is active, so the thread stays on Default.
 * A process started over SSH (tailcat's no-auth-ssh) runs in the
   interactive session (session 1), so GDI capture and SendInput work
   without a service.

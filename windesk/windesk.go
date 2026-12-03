@@ -7,7 +7,6 @@ package windesk
 import (
 	"errors"
 	"fmt"
-	"runtime"
 	"sync"
 	"unsafe"
 
@@ -61,13 +60,15 @@ func setDPIAware() {
 // Desktop captures and controls the primary display of the current
 // interactive session.
 type Desktop struct {
-	mu     sync.Mutex
-	screen uintptr // screen DC
-	memDC  uintptr
-	bmp    uintptr
-	bits   unsafe.Pointer
-	w, h   int
-	frame  rdp.Frame
+	t *deskThread // runs all Win32 calls; the fields below are owned by it
+
+	gdiDesktop string  // name of the desktop the GDI state below belongs to
+	screen     uintptr // screen DC
+	memDC      uintptr
+	bmp        uintptr
+	bits       unsafe.Pointer
+	w, h       int
+	frame      rdp.Frame
 
 	// DrawCursor controls whether the mouse cursor is drawn into captured
 	// frames. It is off by default because the RDP server sends the
@@ -81,8 +82,13 @@ type Desktop struct {
 // New returns a Desktop for the primary display.
 func New() (*Desktop, error) {
 	setDPIAware()
-	d := &Desktop{}
-	if err := d.setup(); err != nil {
+	d := &Desktop{t: newDeskThread()}
+	var err error
+	d.t.do(func() {
+		d.t.follow()
+		err = d.setup()
+	})
+	if err != nil {
 		d.Close()
 		return nil, err
 	}
@@ -110,6 +116,7 @@ func (d *Desktop) setup() error {
 		return errors.New("windesk: no screen")
 	}
 	d.w, d.h = int(w), int(h)
+	d.gdiDesktop = d.t.curName
 	d.screen, _, _ = procGetDC.Call(0)
 	if d.screen == 0 {
 		return errors.New("windesk: GetDC failed")
@@ -164,22 +171,22 @@ func (d *Desktop) teardown() {
 
 // Close releases GDI resources.
 func (d *Desktop) Close() error {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.teardown()
+	d.t.do(d.teardown)
+	d.t.stop()
 	return nil
 }
 
 // Capture grabs the current screen contents.
-func (d *Desktop) Capture() (*rdp.Frame, error) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
+func (d *Desktop) Capture() (f *rdp.Frame, err error) {
+	d.t.do(func() { f, err = d.capture() })
+	return f, err
+}
 
+func (d *Desktop) capture() (*rdp.Frame, error) {
+	d.t.follow()
 	w, _, _ := procGetSystemMetrics.Call(smCXScreen)
 	h, _, _ := procGetSystemMetrics.Call(smCYScreen)
-	if int(w) != d.w || int(h) != d.h {
+	if d.gdiDesktop != d.t.curName || int(w) != d.w || int(h) != d.h {
 		d.teardown()
 		if err := d.setup(); err != nil {
 			return nil, err
@@ -312,6 +319,11 @@ func keyInput(k keybdInput) input {
 
 // Key injects a keyboard event.
 func (d *Desktop) Key(e rdp.KeyEvent) {
+	d.t.do(func() { d.key(e) })
+}
+
+func (d *Desktop) key(e rdp.KeyEvent) {
+	d.t.follow()
 	var k keybdInput
 	switch {
 	case e.IsUnicode:
@@ -337,9 +349,12 @@ func (d *Desktop) Key(e rdp.KeyEvent) {
 
 // Mouse injects a mouse event.
 func (d *Desktop) Mouse(e rdp.MouseEvent) {
-	d.mu.Lock()
+	d.t.do(func() { d.mouse(e) })
+}
+
+func (d *Desktop) mouse(e rdp.MouseEvent) {
+	d.t.follow()
 	w, h := d.w, d.h
-	d.mu.Unlock()
 	var mi mouseInput
 	if !e.NoMove && w > 1 && h > 1 {
 		mi.Flags = mouseeventfMove | mouseeventfAbsolute
@@ -383,6 +398,10 @@ func pick(c bool, a, b uint32) uint32 {
 
 // SyncToggles aligns the lock key states with the client's.
 func (d *Desktop) SyncToggles(flags uint32) {
+	d.t.do(func() { d.syncToggles(flags) })
+}
+
+func (d *Desktop) syncToggles(flags uint32) {
 	type lock struct {
 		flag uint32
 		vk   uint16

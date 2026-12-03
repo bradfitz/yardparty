@@ -24,9 +24,12 @@ type bitmapT struct {
 }
 
 // Pointer implements rdp.PointerSource.
-func (d *Desktop) Pointer() (rdp.PointerState, error) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
+func (d *Desktop) Pointer() (st rdp.PointerState, err error) {
+	d.t.do(func() { st, err = d.pointer() })
+	return st, err
+}
+
+func (d *Desktop) pointer() (rdp.PointerState, error) {
 	ci := cursorInfo{Size: uint32(unsafe.Sizeof(cursorInfo{}))}
 	if r, _, err := procGetCursorInfo.Call(uintptr(unsafe.Pointer(&ci))); r == 0 {
 		return rdp.PointerState{}, err

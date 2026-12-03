@@ -697,6 +697,9 @@ func (s deskSink) key(e KeyEvent) { s.c.desk.Key(e) }
 func (s deskSink) sync(f uint32)  { s.c.desk.SyncToggles(f) }
 
 func (s deskSink) mouse(e MouseEvent) {
+	if s.c.s.exp("logmouse") {
+		s.c.s.logf("rdp: mouse %+v", e)
+	}
 	if !e.NoMove {
 		s.c.mu.Lock()
 		s.c.lastMouse = time.Now()

@@ -158,10 +158,14 @@ is still untested.
 
 ## Windows notes
 
+* While the workstation is locked, the lock screen runs on the secure
+  (Winlogon) desktop, which a process running as the user can't
+  capture or send input to, and clients see a black screen with just
+  a cursor. Unlocking at the keyboard fixes it. Supporting the lock
+  screen, UAC prompts and pre-login access needs a SYSTEM service that
+  can attach to the Winlogon desktop.
 * A *disconnected* session (for example after its Microsoft RDP client
-  disconnects) has no display, so GDI capture returns black. On
-  Windows Home the session is on the console, so this mostly matters
-  for testing on Pro machines.
+  disconnects) has no display, so GDI capture returns black too.
 
 * A process started over SSH (tailcat's no-auth-ssh) runs in the
   interactive session (session 1), so GDI capture and SendInput work

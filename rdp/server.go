@@ -99,7 +99,9 @@ type conn struct {
 	dvc    *dvcManager          // non-nil if dynamic channels are active
 	gfx    *gfxHandler          // non-nil if the graphics pipeline is offered
 	early  uint16               // client's earlyCapabilityFlags
-	disp   *dispHandler         // non-nil if Display Control is offered
+
+	demandedBPP int          // color depth in our Demand Active
+	disp        *dispHandler // non-nil if Display Control is offered
 
 	multifragMax uint32 // client's fast-path reassembly limit
 
@@ -333,6 +335,7 @@ func (c *conn) serve() error {
 		return fmt.Errorf("initial capture: %w", err)
 	}
 	c.sp = sessionParams{width: frame.Width, height: frame.Height, bpp: chooseBPP(cd)}
+	c.demandedBPP = c.sp.bpp
 	c.sp.advCodecs = c.s.exp("advcodecs")
 	switch {
 	case c.s.exp("bpp16"):
@@ -370,8 +373,12 @@ func (c *conn) serve() error {
 }
 
 func chooseBPP(cd *clientData) int {
+	// RNS_UD_CS_SUPPORT_DYNVC_GFX_PROTOCOL: the graphics pipeline needs a
+	// 32bpp session. The macOS Windows App, set to 16-bit color, fails
+	// GFX caps negotiation ("Pixel format 0 is not supported") otherwise.
+	gfx := cd.earlyCapabilityFlags&0x0100 != 0
 	switch {
-	case cd.supportedColorDepths&rnsUD32BPPSupport != 0 && cd.earlyCapabilityFlags&rnsUDCSWant32BPPSession != 0:
+	case cd.supportedColorDepths&rnsUD32BPPSupport != 0 && (gfx || cd.earlyCapabilityFlags&rnsUDCSWant32BPPSession != 0):
 		return 32
 	case cd.supportedColorDepths&rnsUD24BPPSupport != 0:
 		return 24
@@ -533,8 +540,10 @@ func (c *conn) startChannels() error {
 			}
 		case "drdynvc":
 			c.dvc = newDVCManager(c, vc)
-			// RNS_UD_CS_SUPPORT_DYNVC_GFX_PROTOCOL
-			if c.early&0x0100 != 0 && !c.s.exp("nogfx") {
+			// RNS_UD_CS_SUPPORT_DYNVC_GFX_PROTOCOL. chooseBPP demanded
+			// 32bpp for such clients, which GFX needs even if the client
+			// then confirms a lower depth for legacy updates.
+			if c.early&0x0100 != 0 && c.demandedBPP == 32 && !c.s.exp("nogfx") {
 				c.gfx = &gfxHandler{c: c, nextFrame: 1}
 				c.dvc.open(gfxChannelName, c.gfx)
 			}
@@ -685,7 +694,11 @@ func (c *conn) sendChangesGFX(prev, cur *Frame) error {
 	if len(rects) == 0 {
 		return nil
 	}
-	st, err := c.gfx.sendFrame(cur, rects, !c.s.exp("noalphaplane"), !c.s.exp("norfx"))
+	// GFX surfaces are XRGB, so planar data carries no alpha plane
+	// unless the gfxalpha experiment asks for one. Classic RemoteFX
+	// (CAVIDEO) is off by default: the macOS Windows App rejects it
+	// ("Invalid codec ID was used"); mstsc and FreeRDP accept it.
+	st, err := c.gfx.sendFrame(cur, rects, c.s.exp("gfxalpha"), c.s.exp("rfx"))
 	if prev == nil {
 		c.vlogf("gfx full frame %dx%d: %d planar + %d RemoteFX tiles, %d bytes (%.1f%% of raw 32bpp)",
 			cur.Width, cur.Height, st.planarTiles, st.rfxTiles, st.bytes, 100*float64(st.bytes)/float64(cur.Width*cur.Height*4))

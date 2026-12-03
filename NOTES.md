@@ -190,6 +190,23 @@ untested.
   at most 3 unacknowledged frames, which bounds latency on slow links.
   A queueDepth of 0xFFFFFFFF means the client won't acknowledge.
 * mstsc answered our drdynvc version 2 capabilities with version 3.
+* The macOS Windows App's own log is the key debugging tool:
+  ~/Library/Containers/com.microsoft.rdc.macos/Data/Library/Logs/Windows App/*.log
+  names the failing function and reason (much better than 0x200d).
+  Windows App can be installed with `brew install --cask windows-app`
+  and driven with `open -a "Windows App" file.rdp` plus AppleScript
+  (Accessibility permission) to answer its "Connect to ...?" sheet
+  (unnamed buttons; the last one connects) and certificate sheet
+  ("Continue"); see the test scripts described in the session notes.
+* The Windows App's GFX decoder needs a 32bpp session: when it was set to
+  16-bit color and we demanded 24bpp, caps negotiation failed with
+  "Pixel format 0 is not supported" / "CreateOutput failed". If we
+  demand 32bpp it works, even though the client still confirms 16bpp
+  in Confirm Active (which then applies only to legacy updates).
+* The Windows App rejects classic RemoteFX (CAVIDEO) in GFX: "Invalid
+  codec ID was used" in DecodeWireToSurface1. It's off by default now
+  (`-exp rfx` enables it for mstsc/FreeRDP); photos need RemoteFX
+  Progressive or AVC for this client.
 * The macOS Windows App disconnected with 0x200d when (a) it confirmed
   16bpp in Confirm Active while we kept sending legacy bitmaps at the
   24bpp we had demanded, and (b) the first full frame went out as

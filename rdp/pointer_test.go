@@ -91,3 +91,22 @@ func TestNewPointerUpdateMono(t *testing.T) {
 		t.Errorf("got  % x\nwant % x", u.data, want)
 	}
 }
+
+func TestGFXSendBatching(t *testing.T) {
+	var pdus []byte
+	for range 40 {
+		pdus = append(pdus, gfxPDU(gfxWireToSurface1, make([]byte, 5000))...)
+	}
+	var msgs [][]byte
+	splitGFX(pdus, func(b []byte) { msgs = append(msgs, b) })
+	total := 0
+	for _, m := range msgs {
+		if len(m) > gfxMaxMessage {
+			t.Errorf("message of %d bytes", len(m))
+		}
+		total += len(m)
+	}
+	if total != len(pdus) || len(msgs) < 3 {
+		t.Errorf("got %d messages totaling %d bytes, want %d bytes", len(msgs), total, len(pdus))
+	}
+}

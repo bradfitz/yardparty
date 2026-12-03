@@ -93,7 +93,7 @@ func gfxPDU(cmd uint16, body []byte) []byte {
 // gfxSegment wraps GFX PDUs in RDP_SEGMENTED_DATA with uncompressed
 // RDP8 bulk data, as server-to-client GFX traffic must be.
 func gfxSegment(data []byte) []byte {
-	const maxSeg = 65535
+	const maxSeg = 65534 // so each segment's bulk data, with its header byte, fits in 65535
 	if len(data) <= maxSeg {
 		return append([]byte{0xE0, 0x04}, data...) // SINGLE, RDP8 uncompressed
 	}
@@ -111,8 +111,37 @@ func gfxSegment(data []byte) []byte {
 	return b
 }
 
+// gfxMaxMessage bounds the GFX PDUs batched into one dynamic channel
+// message, so each fits in a single RDP_SEGMENTED_DATA segment.
+const gfxMaxMessage = 64000
+
+// send sends a sequence of whole GFX PDUs, batching them into messages
+// of at most gfxMaxMessage bytes at PDU boundaries.
 func (g *gfxHandler) send(pdus []byte) error {
-	return g.ch.send(gfxSegment(pdus))
+	var err error
+	splitGFX(pdus, func(msg []byte) {
+		if err == nil {
+			err = g.ch.send(gfxSegment(msg))
+		}
+	})
+	return err
+}
+
+// splitGFX calls f with consecutive runs of whole PDUs from pdus, each
+// at most gfxMaxMessage bytes (unless a single PDU is larger).
+func splitGFX(pdus []byte, f func([]byte)) {
+	for len(pdus) > 0 {
+		n := 0
+		for n < len(pdus) {
+			l := int(binary.LittleEndian.Uint32(pdus[n+4:]))
+			if n > 0 && n+l > gfxMaxMessage {
+				break
+			}
+			n += l
+		}
+		f(pdus[:n])
+		pdus = pdus[n:]
+	}
 }
 
 func (g *gfxHandler) data(ch *dvChannel, msg []byte) error {
@@ -308,7 +337,7 @@ func (g *gfxHandler) sendFrame(f *Frame, rs []image.Rectangle, alphaPlane, useRF
 
 	var pdus []byte
 	sw := &writer{}
-	sw.u32(uint32(time.Now().UnixMilli()))
+	sw.u32(gfxTimestamp(time.Now()))
 	sw.u32(id)
 	pdus = append(pdus, gfxPDU(gfxStartFrame, sw.b)...)
 	var st frameStats
@@ -376,4 +405,11 @@ func wireToSurfacePlanar(f *Frame, r image.Rectangle, alphaPlane bool) []byte {
 	})
 	binary.LittleEndian.PutUint32(w.b[lenAt:], uint32(w.len()-start))
 	return gfxPDU(gfxWireToSurface1, w.b)
+}
+
+// gfxTimestamp encodes t as an RDPGFX StartFrame timestamp: hours (10
+// bits), minutes (6), seconds (6) and milliseconds (10).
+func gfxTimestamp(t time.Time) uint32 {
+	t = t.UTC()
+	return uint32(t.Hour())<<22 | uint32(t.Minute())<<16 | uint32(t.Second())<<10 | uint32(t.Nanosecond()/1e6)
 }

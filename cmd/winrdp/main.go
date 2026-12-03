@@ -38,6 +38,7 @@ var (
 	synthResize = flag.Duration("synth-resize-every", 0, "with --synth, toggle the desktop size at this interval (testing)")
 	captureMode = flag.String("capture", "auto", "screen capture method on Windows: auto (Desktop Duplication, falling back to GDI) or gdi")
 	debugListen = flag.String("debug-listen", "", "if non-empty, a loopback address to serve Go pprof debug handlers on")
+	synthSize   = flag.String("synth-size", "1280x800", "with --synth, the desktop size")
 	expFlag     = flag.String("exp", "", "comma-separated debugging experiments")
 )
 
@@ -95,8 +96,15 @@ func main() {
 	log.Fatal(serve(newDesktop))
 }
 
+// defaultExp is a comma-separated list of debugging experiments baked
+// in at build time (go build -ldflags "-X main.defaultExp=..."), for
+// testing the service without reinstalling it with new flags.
+var defaultExp string
+
 func newSynthDesktop() (rdp.Desktop, error) {
-	d := synth.New(1280, 800)
+	w, h := 1280, 800
+	fmt.Sscanf(*synthSize, "%dx%d", &w, &h)
+	d := synth.New(w, h)
 	if *synthResize > 0 {
 		go func() {
 			for range time.Tick(*synthResize) {
@@ -130,7 +138,7 @@ func serve(newDesktop func() (rdp.Desktop, error)) error {
 			NLA:        nla,
 			TLSConfig:  tlsConfig,
 			Verbose:    *verbose,
-			Experiment: *expFlag,
+			Experiment: *expFlag + "," + defaultExp,
 			NewSession: func(ci *rdp.ConnInfo) (rdp.Desktop, error) {
 				if requireAuth {
 					if err := authenticate(ci); err != nil {

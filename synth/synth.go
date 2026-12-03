@@ -49,6 +49,7 @@ func (d *Desktop) Capture() (*rdp.Frame, error) {
 		}
 	}
 	d.photo(d.w-320, d.h-320, 256, 256)
+	d.photo(0, d.h-100, 300, 100) // reaches the bottom edge
 	d.fill(d.sqX-40, d.sqY-40, 80, 80, 0x20, 0x20, 0xF0)
 	d.fill(d.mx-10, d.my, 21, 1, 0xFF, 0xFF, 0xFF)
 	d.fill(d.mx, d.my-10, 1, 21, 0xFF, 0xFF, 0xFF)

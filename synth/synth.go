@@ -1,0 +1,92 @@
+// Package synth provides a synthetic rdp.Desktop for testing without a real
+// screen: a gradient background with a square that moves to wherever the
+// user clicks, a cursor-tracking crosshair, and a bar per key event.
+package synth
+
+import (
+	"log"
+	"sync"
+
+	"github.com/tailscale/winrdp/rdp"
+)
+
+// Desktop is a synthetic rdp.Desktop.
+type Desktop struct {
+	mu     sync.Mutex
+	w, h   int
+	sqX    int
+	sqY    int
+	mx, my int
+	keys   int
+	frame  rdp.Frame
+	Logf   func(string, ...any)
+}
+
+// New returns a synthetic desktop of the given size.
+func New(w, h int) *Desktop {
+	return &Desktop{w: w, h: h, sqX: w / 2, sqY: h / 2, Logf: log.Printf}
+}
+
+func (d *Desktop) Capture() (*rdp.Frame, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	f := &d.frame
+	if f.Pix == nil {
+		f.Width, f.Height, f.Stride = d.w, d.h, d.w*4
+		f.Pix = make([]byte, d.w*d.h*4)
+	}
+	for y := range d.h {
+		row := f.Pix[y*f.Stride:]
+		for x := range d.w {
+			p := row[x*4:]
+			p[0] = byte(x * 255 / d.w) // B
+			p[1] = byte(y * 255 / d.h) // G
+			p[2] = 0x40                // R
+			p[3] = 0xFF
+		}
+	}
+	d.fill(d.sqX-40, d.sqY-40, 80, 80, 0x20, 0x20, 0xF0)
+	d.fill(d.mx-10, d.my, 21, 1, 0xFF, 0xFF, 0xFF)
+	d.fill(d.mx, d.my-10, 1, 21, 0xFF, 0xFF, 0xFF)
+	for i := range d.keys % 64 {
+		d.fill(10+i*12, 10, 8, 20, 0xFF, 0xFF, 0x00)
+	}
+	return f, nil
+}
+
+func (d *Desktop) fill(x0, y0, w, h int, r, g, b byte) {
+	f := &d.frame
+	for y := max(y0, 0); y < min(y0+h, d.h); y++ {
+		for x := max(x0, 0); x < min(x0+w, d.w); x++ {
+			p := f.Pix[y*f.Stride+x*4:]
+			p[0], p[1], p[2] = b, g, r
+		}
+	}
+}
+
+func (d *Desktop) Key(e rdp.KeyEvent) {
+	d.Logf("synth: key %+v", e)
+	if e.Down {
+		d.mu.Lock()
+		d.keys++
+		d.mu.Unlock()
+	}
+}
+
+func (d *Desktop) Mouse(e rdp.MouseEvent) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if !e.NoMove {
+		d.mx, d.my = e.X, e.Y
+	}
+	if e.Button == rdp.ButtonLeft && e.Down {
+		d.sqX, d.sqY = e.X, e.Y
+	}
+	if e.Button != rdp.ButtonNone || e.Wheel != 0 {
+		d.Logf("synth: mouse %+v", e)
+	}
+}
+
+func (d *Desktop) SyncToggles(flags uint32) { d.Logf("synth: sync toggles %#x", flags) }
+
+func (d *Desktop) Close() error { return nil }

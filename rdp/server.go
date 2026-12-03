@@ -1,0 +1,467 @@
+package rdp
+
+import (
+	"bufio"
+	"context"
+	"crypto/tls"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"sync"
+	"time"
+)
+
+// Server is an RDP server that shares a Desktop with clients.
+type Server struct {
+	// TLSConfig is the TLS configuration used to secure connections. It
+	// must contain a certificate.
+	TLSConfig *tls.Config
+
+	// NewSession authenticates a client and returns the desktop it
+	// should see. Returning an error rejects the connection.
+	NewSession func(*ConnInfo) (Desktop, error)
+
+	// FrameInterval is the minimum time between screen captures. If zero,
+	// 33ms is used.
+	FrameInterval time.Duration
+
+	// Logf, if non-nil, receives log output. Otherwise log.Printf is used.
+	Logf func(format string, args ...any)
+
+	// Verbose enables protocol-level debug logging.
+	Verbose bool
+}
+
+func (s *Server) logf(format string, args ...any) {
+	if s.Logf != nil {
+		s.Logf(format, args...)
+	} else {
+		log.Printf(format, args...)
+	}
+}
+
+// Serve accepts connections on ln and serves each in its own goroutine.
+func (s *Server) Serve(ln net.Listener) error {
+	for {
+		c, err := ln.Accept()
+		if err != nil {
+			return err
+		}
+		go func() {
+			err := s.ServeConn(c)
+			if err != nil && !errors.Is(err, io.EOF) {
+				s.logf("rdp: %v: %v", c.RemoteAddr(), err)
+			} else {
+				s.logf("rdp: %v: closed", c.RemoteAddr())
+			}
+		}()
+	}
+}
+
+// conn is the state of one client connection.
+type conn struct {
+	s      *Server
+	raw    net.Conn
+	tc     *tls.Conn
+	br     *bufio.Reader
+	wmu    sync.Mutex // guards writes to tc
+	userID uint16
+
+	shareID uint32
+	sp      sessionParams
+	desk    Desktop
+
+	mu         sync.Mutex
+	suppressed bool // client asked us to stop sending output
+	refresh    bool // client asked for a full refresh
+	wake       chan struct{}
+}
+
+func (c *conn) vlogf(format string, args ...any) {
+	if c.s.Verbose {
+		c.s.logf("rdp: %v: "+format, append([]any{c.raw.RemoteAddr()}, args...)...)
+	}
+}
+
+func (c *conn) write(b []byte) error {
+	c.wmu.Lock()
+	defer c.wmu.Unlock()
+	_, err := c.tc.Write(b)
+	return err
+}
+
+// writeIO sends an MCS SendDataIndication on the I/O channel.
+func (c *conn) writeIO(b []byte) error {
+	return c.write(x224Data(sendDataIndication(ioChannelID, b)))
+}
+
+func (c *conn) writeData(pduType2 uint8, payload []byte) error {
+	return c.writeIO(shareData(c.shareID, pduType2, payload))
+}
+
+// readMCS reads the next slow-path PDU and decodes it as a DomainMCSPDU.
+func (c *conn) readMCS() (*domainPDU, error) {
+	p, err := readTPKT(c.br)
+	if err != nil {
+		return nil, err
+	}
+	p, err = parseX224Data(p)
+	if err != nil {
+		return nil, err
+	}
+	return parseDomainPDU(p)
+}
+
+// ServeConn serves a single client connection until it disconnects.
+func (s *Server) ServeConn(nc net.Conn) error {
+	defer nc.Close()
+	c := &conn{s: s, raw: nc, shareID: 0x103EA, wake: make(chan struct{}, 1)}
+	err := c.serve()
+	if c.desk != nil {
+		c.desk.Close()
+	}
+	return err
+}
+
+func (c *conn) serve() error {
+	nc := c.raw
+	nc.SetDeadline(time.Now().Add(30 * time.Second))
+
+	// X.224 connection request and security negotiation.
+	p, err := readTPKT(nc)
+	if err != nil {
+		return err
+	}
+	cr, err := parseConnectionRequest(p)
+	if err != nil {
+		return err
+	}
+	c.vlogf("connection request: cookie=%q protocols=%#x", cr.cookie, cr.protocols)
+	if !cr.hasNegReq || cr.protocols&protocolSSL == 0 {
+		// TODO(bradfitz): support CredSSP-only clients.
+		code := uint32(negFailSSLRequired)
+		nc.Write(connectionFailure(code))
+		return fmt.Errorf("client does not support TLS security (requested %#x)", cr.protocols)
+	}
+	if _, err := nc.Write(connectionConfirm(protocolSSL)); err != nil {
+		return err
+	}
+	c.tc = tls.Server(nc, c.s.TLSConfig)
+	if err := c.tc.Handshake(); err != nil {
+		return fmt.Errorf("TLS handshake: %w", err)
+	}
+	c.br = bufio.NewReaderSize(c.tc, 64<<10)
+
+	// MCS Connect Initial with GCC client data.
+	p, err = readTPKT(c.br)
+	if err != nil {
+		return err
+	}
+	if p, err = parseX224Data(p); err != nil {
+		return err
+	}
+	blocks, err := parseConnectInitial(p)
+	if err != nil {
+		return err
+	}
+	cd, err := parseClientData(blocks)
+	if err != nil {
+		return err
+	}
+	c.vlogf("client: name=%q build=%d size=%dx%d channels=%v depths=%#x early=%#x",
+		cd.clientName, cd.clientBuild, cd.width, cd.height, cd.channels, cd.supportedColorDepths, cd.earlyCapabilityFlags)
+	c.userID = uint16(firstVChannelID + len(cd.channels))
+	if err := c.write(x224Data(connectResponse(serverData(cr.protocols, len(cd.channels))))); err != nil {
+		return err
+	}
+
+	// Erect domain, attach user and channel joins, until the client sends
+	// its Client Info PDU.
+	var info *clientInfo
+	for info == nil {
+		d, err := c.readMCS()
+		if err != nil {
+			return err
+		}
+		switch d.choice {
+		case mcsErectDomainRequest:
+		case mcsAttachUserRequest:
+			if err := c.write(x224Data(attachUserConfirm(c.userID))); err != nil {
+				return err
+			}
+		case mcsChannelJoinRequest:
+			c.vlogf("channel join %d", d.channelID)
+			if err := c.write(x224Data(channelJoinConfirm(c.userID, d.channelID))); err != nil {
+				return err
+			}
+		case mcsSendDataRequest:
+			if d.channelID != ioChannelID {
+				continue
+			}
+			if info, err = parseClientInfo(d.data); err != nil {
+				return err
+			}
+		case mcsDisconnectProviderUlt:
+			return io.EOF
+		}
+	}
+	c.vlogf("client info: domain=%q user=%q haspass=%v flags=%#x", info.domain, info.user, info.password != "", info.flags)
+
+	desk, err := c.s.NewSession(&ConnInfo{
+		RemoteAddr: nc.RemoteAddr(),
+		ClientName: cd.clientName,
+		Domain:     info.domain,
+		User:       info.user,
+		Password:   info.password,
+		Width:      cd.width,
+		Height:     cd.height,
+	})
+	if err != nil {
+		c.write(x224Data(disconnectProviderUltimatum()))
+		return fmt.Errorf("session rejected for user %q: %w", info.user, err)
+	}
+	c.desk = desk
+	c.s.logf("rdp: %v: session started for user %q (client %q)", nc.RemoteAddr(), info.user, cd.clientName)
+
+	if err := c.writeIO(licenseValidClient()); err != nil {
+		return err
+	}
+
+	frame, err := desk.Capture()
+	if err != nil {
+		return fmt.Errorf("initial capture: %w", err)
+	}
+	c.sp = sessionParams{width: frame.Width, height: frame.Height, bpp: chooseBPP(cd)}
+	if err := c.writeIO(demandActive(c.shareID, c.sp)); err != nil {
+		return err
+	}
+	nc.SetDeadline(time.Time{})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	errc := make(chan error, 1)
+	activated := make(chan struct{})
+	go func() {
+		select {
+		case <-activated:
+		case <-ctx.Done():
+			return
+		}
+		errc <- c.frameLoop(ctx)
+	}()
+	go func() { errc <- c.readLoop(activated) }()
+	err = <-errc
+	cancel()
+	nc.Close()
+	return err
+}
+
+func chooseBPP(cd *clientData) int {
+	switch {
+	case cd.supportedColorDepths&rnsUD32BPPSupport != 0 && cd.earlyCapabilityFlags&rnsUDCSWant32BPPSession != 0:
+		return 32
+	case cd.supportedColorDepths&rnsUD24BPPSupport != 0:
+		return 24
+	default:
+		return 16
+	}
+}
+
+// readLoop handles client PDUs after the Demand Active has been sent. It
+// closes activated once the connection finalization sequence completes.
+func (c *conn) readLoop(activated chan struct{}) error {
+	sink := deskSink{c.desk}
+	isActive := false
+	for {
+		p, fast, hdr, err := readPDU(c.br)
+		if err != nil {
+			return err
+		}
+		if fast {
+			if err := parseFastPathInput(hdr, p, sink); err != nil {
+				return err
+			}
+			continue
+		}
+		if p, err = parseX224Data(p); err != nil {
+			return err
+		}
+		d, err := parseDomainPDU(p)
+		if err != nil {
+			return err
+		}
+		if d.choice == mcsDisconnectProviderUlt {
+			return io.EOF
+		}
+		if d.choice != mcsSendDataRequest || d.channelID != ioChannelID {
+			continue // ignore virtual channel traffic
+		}
+		r := &reader{b: d.data}
+		r.u16() // totalLength
+		pduType := r.u16() & 0xF
+		r.u16() // pduSource
+		if r.err != nil {
+			return r.err
+		}
+		switch pduType {
+		case pduTypeConfirmActive:
+			ca, err := parseConfirmActive(r.b)
+			if err != nil {
+				return err
+			}
+			c.vlogf("confirm active: bpp=%d size=%dx%d inputFlags=%#x multifrag=%d", ca.bpp, ca.width, ca.height, ca.inputFlags, ca.multifragMax)
+		case pduTypeData:
+			r.u32() // shareId
+			r.u8()  // pad
+			r.u8()  // streamId
+			r.u16() // uncompressedLength
+			pt2 := r.u8()
+			r.u8()  // compressedType
+			r.u16() // compressedLength
+			if r.err != nil {
+				return r.err
+			}
+			done, err := c.handleData(pt2, r.b, sink)
+			if err != nil {
+				return err
+			}
+			if done && !isActive {
+				isActive = true
+				close(activated)
+			}
+		}
+	}
+}
+
+// handleData handles a share data PDU. It reports done=true when the
+// client's Font List PDU (the end of connection finalization) arrives.
+func (c *conn) handleData(pt2 uint8, p []byte, sink deskSink) (done bool, err error) {
+	r := &reader{b: p}
+	switch pt2 {
+	case pduType2Synchronize:
+		return false, c.writeData(pduType2Synchronize, synchronizePDU())
+	case pduType2Control:
+		switch r.u16() {
+		case ctrlActionCooperate:
+			return false, c.writeData(pduType2Control, controlPDU(ctrlActionCooperate, 0, 0))
+		case ctrlActionRequestControl:
+			return false, c.writeData(pduType2Control, controlPDU(ctrlActionGrantedControl, c.userID, serverChannelID))
+		}
+	case pduType2FontList:
+		if err := c.writeData(pduType2FontMap, fontMapPDU()); err != nil {
+			return false, err
+		}
+		c.vlogf("connection finalized")
+		return true, nil
+	case pduType2Input:
+		return false, parseSlowPathInput(p, sink)
+	case pduType2RefreshRect:
+		c.mu.Lock()
+		c.refresh = true
+		c.mu.Unlock()
+		c.poke()
+	case pduType2SuppressOutput:
+		allow := r.u8() != 0
+		c.mu.Lock()
+		c.suppressed = !allow
+		c.refresh = c.refresh || allow
+		c.mu.Unlock()
+		c.vlogf("suppress output: %v", !allow)
+		c.poke()
+	case pduType2ShutdownRequest:
+		return false, io.EOF
+	default:
+		c.vlogf("ignoring data PDU type %d", pt2)
+	}
+	return false, nil
+}
+
+func (c *conn) poke() {
+	select {
+	case c.wake <- struct{}{}:
+	default:
+	}
+}
+
+// frameLoop captures the desktop and sends changed regions to the client.
+func (c *conn) frameLoop(ctx context.Context) error {
+	interval := c.s.FrameInterval
+	if interval == 0 {
+		interval = 33 * time.Millisecond
+	}
+	var prev *Frame
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	for {
+		c.mu.Lock()
+		suppressed, refresh := c.suppressed, c.refresh
+		c.refresh = false
+		c.mu.Unlock()
+		if !suppressed {
+			if refresh {
+				prev = nil
+			}
+			f, err := c.desk.Capture()
+			if err != nil {
+				return fmt.Errorf("capture: %w", err)
+			}
+			if f.Width != c.sp.width || f.Height != c.sp.height {
+				// TODO(bradfitz): deactivate/reactivate on resolution change.
+				return fmt.Errorf("desktop size changed to %dx%d", f.Width, f.Height)
+			}
+			if err := c.sendChanges(prev, f); err != nil {
+				return err
+			}
+			prev = cloneFrame(prev, f)
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-t.C:
+		case <-c.wake:
+		}
+	}
+}
+
+func (c *conn) sendChanges(prev, cur *Frame) error {
+	rects := changedTiles(prev, cur)
+	var batch []fastPathUpdate
+	size := 3
+	flush := func() error {
+		if len(batch) == 0 {
+			return nil
+		}
+		err := c.write(fastPathPDU(batch...))
+		batch, size = batch[:0], 3
+		return err
+	}
+	for _, r := range rects {
+		u := bitmapUpdate(cur, r, c.sp.bpp)
+		if size+3+len(u.data) > maxFastPathUpdate {
+			if err := flush(); err != nil {
+				return err
+			}
+		}
+		batch = append(batch, u)
+		size += 3 + len(u.data)
+	}
+	return flush()
+}
+
+// cloneFrame copies src into dst, reusing dst's buffer if possible.
+func cloneFrame(dst, src *Frame) *Frame {
+	if dst == nil || len(dst.Pix) != len(src.Pix) {
+		dst = &Frame{Pix: make([]byte, len(src.Pix))}
+	}
+	dst.Width, dst.Height, dst.Stride = src.Width, src.Height, src.Stride
+	copy(dst.Pix, src.Pix)
+	return dst
+}
+
+type deskSink struct{ d Desktop }
+
+func (s deskSink) key(e KeyEvent)     { s.d.Key(e) }
+func (s deskSink) mouse(e MouseEvent) { s.d.Mouse(e) }
+func (s deskSink) sync(f uint32)      { s.d.SyncToggles(f) }

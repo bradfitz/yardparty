@@ -18,6 +18,11 @@ added to the relevant section.
   position from *before* each warp, so the server always appears one
   move behind. It's the client: `-exp logmouse` shows what arrives.
   Clicks carry their own coordinates and are fine.
+* Never type a password into a remote logon screen without first taking
+  a screenshot that confirms which account's box has focus. In one
+  test, after selecting another account on the lock screen (and seeing
+  its box), typed text still went to the locked user's account, causing
+  failed logon attempts on the real user's account.
 * The SSH-over-tailcat test tunnel is DERP-relayed (about 1.2 MB/s),
   so the first full frame of a large desktop takes a few seconds;
   wait before sending input.

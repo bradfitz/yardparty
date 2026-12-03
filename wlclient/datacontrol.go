@@ -3,7 +3,7 @@
 
 //go:build linux
 
-package wldesk
+package wlclient
 
 import (
 	"io"
@@ -16,9 +16,10 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// This file implements clipboard sharing with the wlr-data-control
-// protocol, which lets a client without a focused surface (like this
-// one) read and set the selection.
+// This file implements clipboard access with the data-control protocol
+// (zwlr_data_control_manager_v1, or its standardized copy
+// ext_data_control_manager_v1, which has the same messages), which lets
+// a client without a focused surface read and set the selection.
 
 // textMimes are the text MIME types offered and accepted, preferred
 // first.
@@ -27,8 +28,8 @@ var textMimes = []string{"text/plain;charset=utf-8", "UTF8_STRING", "text/plain"
 // maxClipboard is the most clipboard text read.
 const maxClipboard = 16 << 20
 
-type clipboard struct {
-	s       *session
+type DataControl struct {
+	c       *Conn
 	manager uint32
 	device  uint32
 
@@ -40,39 +41,38 @@ type clipboard struct {
 	offers  map[uint32][]string
 }
 
-func (s *session) initClipboard(manager uint32) error {
-	cb := &clipboard{s: s, manager: manager, offers: map[uint32][]string{}}
-	cb.device = s.c.newID(cb.handleDevice)
-	if err := s.c.send(manager, 1, (&msg{}).uint(cb.device).uint(s.seat)); err != nil {
-		return err
+// NewDataControl starts tracking the clipboard of seat through the bound
+// data-control manager.
+func NewDataControl(c *Conn, manager, seat uint32) (*DataControl, error) {
+	cb := &DataControl{c: c, manager: manager, offers: map[uint32][]string{}}
+	cb.device = c.NewID(cb.handleDevice)
+	if err := c.Send(manager, 1, (&Msg{}).Uint(cb.device).Uint(seat)); err != nil {
+		return nil, err
 	}
-	s.clip = cb
-	return nil
+	return cb, nil
 }
 
 // handleDevice handles zwlr_data_control_device_v1 events. It runs on
 // the connection's read goroutine.
-func (cb *clipboard) handleDevice(op uint16, a *args) {
+func (cb *DataControl) handleDevice(op uint16, a *Args) {
 	switch op {
 	case 0: // data_offer
-		id := a.uint()
+		id := a.Uint()
 		cb.mu.Lock()
 		cb.offers[id] = nil
 		cb.mu.Unlock()
-		cb.s.c.mu.Lock()
-		cb.s.c.handlers[id] = func(op uint16, a *args) {
+		cb.c.SetHandler(id, func(op uint16, a *Args) {
 			if op == 0 { // offer
-				mime := a.string()
+				mime := a.String()
 				cb.mu.Lock()
 				if m, ok := cb.offers[id]; ok {
 					cb.offers[id] = append(m, mime)
 				}
 				cb.mu.Unlock()
 			}
-		}
-		cb.s.c.mu.Unlock()
+		})
 	case 1: // selection
-		id := a.uint()
+		id := a.Uint()
 		cb.mu.Lock()
 		mimes := cb.offers[id]
 		delete(cb.offers, id)
@@ -83,7 +83,7 @@ func (cb *clipboard) handleDevice(op uint16, a *args) {
 		}
 		if ours {
 			// This is the selection we just set.
-			cb.s.c.send(id, 1, nil)
+			cb.c.Send(id, 1, nil)
 			return
 		}
 		mime := ""
@@ -94,7 +94,7 @@ func (cb *clipboard) handleDevice(op uint16, a *args) {
 			}
 		}
 		if mime == "" {
-			cb.s.c.send(id, 1, nil)
+			cb.c.Send(id, 1, nil)
 			cb.mu.Lock()
 			cb.seq++
 			cb.hasText, cb.text = false, ""
@@ -103,27 +103,27 @@ func (cb *clipboard) handleDevice(op uint16, a *args) {
 		}
 		cb.receive(id, mime)
 	case 3: // primary_selection
-		if id := a.uint(); id != 0 {
+		if id := a.Uint(); id != 0 {
 			cb.mu.Lock()
 			delete(cb.offers, id)
 			cb.mu.Unlock()
-			cb.s.c.send(id, 1, nil)
+			cb.c.Send(id, 1, nil)
 		}
 	case 2: // finished
-		log.Printf("wldesk: clipboard device finished")
+		log.Printf("wlclient: clipboard device finished")
 	}
 }
 
 // receive reads offer id's text in the background.
-func (cb *clipboard) receive(id uint32, mime string) {
+func (cb *DataControl) receive(id uint32, mime string) {
 	var p [2]int
 	if err := unix.Pipe2(p[:], unix.O_CLOEXEC); err != nil {
-		cb.s.c.send(id, 1, nil)
+		cb.c.Send(id, 1, nil)
 		return
 	}
-	err := cb.s.c.send(id, 0, (&msg{}).string(mime).fd(p[1]))
+	err := cb.c.Send(id, 0, (&Msg{}).String(mime).FD(p[1]))
 	unix.Close(p[1])
-	cb.s.c.send(id, 1, nil) // destroy the offer; the transfer continues
+	cb.c.Send(id, 1, nil) // destroy the offer; the transfer continues
 	r := os.NewFile(uintptr(p[0]), "clipboard")
 	if err != nil {
 		r.Close()
@@ -134,7 +134,7 @@ func (cb *clipboard) receive(id uint32, mime string) {
 		r.SetReadDeadline(time.Now().Add(5 * time.Second))
 		b, err := io.ReadAll(io.LimitReader(r, maxClipboard))
 		if err != nil {
-			log.Printf("wldesk: reading clipboard: %v", err)
+			log.Printf("wlclient: reading clipboard: %v", err)
 			return
 		}
 		cb.mu.Lock()
@@ -145,12 +145,12 @@ func (cb *clipboard) receive(id uint32, mime string) {
 }
 
 // handleSource handles zwlr_data_control_source_v1 events for source id.
-func (cb *clipboard) handleSource(id uint32, text string) handler {
-	return func(op uint16, a *args) {
+func (cb *DataControl) handleSource(id uint32, text string) Handler {
+	return func(op uint16, a *Args) {
 		switch op {
 		case 0: // send
-			a.string() // mime type
-			fd := a.fd()
+			_ = a.String() // mime type
+			fd := a.FD()
 			if fd < 0 {
 				return
 			}
@@ -166,25 +166,23 @@ func (cb *clipboard) handleSource(id uint32, text string) handler {
 				cb.source = 0
 			}
 			cb.mu.Unlock()
-			cb.s.c.send(id, 1, nil)
+			cb.c.Send(id, 1, nil)
 		}
 	}
 }
 
-func (cb *clipboard) set(text string) (uint32, error) {
+func (cb *DataControl) set(text string) (uint32, error) {
 	cb.mu.Lock()
 	defer cb.mu.Unlock()
-	id := cb.s.c.newID(nil)
-	cb.s.c.mu.Lock()
-	cb.s.c.handlers[id] = cb.handleSource(id, text)
-	cb.s.c.mu.Unlock()
-	if err := cb.s.c.send(cb.manager, 0, (&msg{}).uint(id)); err != nil {
+	id := cb.c.NewID(nil)
+	cb.c.SetHandler(id, cb.handleSource(id, text))
+	if err := cb.c.Send(cb.manager, 0, (&Msg{}).Uint(id)); err != nil {
 		return 0, err
 	}
 	for _, m := range textMimes {
-		cb.s.c.send(id, 0, (&msg{}).string(m))
+		cb.c.Send(id, 0, (&Msg{}).String(m))
 	}
-	if err := cb.s.c.send(cb.device, 0, (&msg{}).uint(id)); err != nil {
+	if err := cb.c.Send(cb.device, 0, (&Msg{}).Uint(id)); err != nil {
 		return 0, err
 	}
 	cb.source = id
@@ -193,33 +191,21 @@ func (cb *clipboard) set(text string) (uint32, error) {
 	return cb.seq, nil
 }
 
-// ClipboardSequence implements rdp.Clipboard.
-func (d *Desktop) ClipboardSequence() uint32 {
-	cb := d.s.clip
-	if cb == nil {
-		return 0
-	}
+// Sequence returns a number that changes whenever the clipboard does.
+func (cb *DataControl) Sequence() uint32 {
 	cb.mu.Lock()
 	defer cb.mu.Unlock()
 	return cb.seq
 }
 
-// ClipboardText implements rdp.Clipboard.
-func (d *Desktop) ClipboardText() (string, bool) {
-	cb := d.s.clip
-	if cb == nil {
-		return "", false
-	}
+// Text returns the clipboard's text, if it holds text.
+func (cb *DataControl) Text() (string, bool) {
 	cb.mu.Lock()
 	defer cb.mu.Unlock()
 	return cb.text, cb.hasText
 }
 
-// SetClipboardText implements rdp.Clipboard.
-func (d *Desktop) SetClipboardText(text string) (uint32, error) {
-	cb := d.s.clip
-	if cb == nil {
-		return 0, nil
-	}
+// SetText makes text the clipboard contents and returns the new Sequence.
+func (cb *DataControl) SetText(text string) (uint32, error) {
 	return cb.set(text)
 }

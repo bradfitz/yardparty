@@ -618,3 +618,59 @@ untested.
 * KDE Plasma isn't supported yet; it needs the xdg-desktop-portal
   RemoteDesktop/ScreenCast portals (with a consent dialog), feeding the
   same pipewire package via OpenPipeWireRemote (ConnectVideoFD).
+
+## KDE Plasma (portaldesk, kwindesk, kdetrust)
+
+Two backends, from source reading of KWin, xdg-desktop-portal(-kde)
+5.27.11 and 6.8.4 and testing on Plasma 5.27 (Ubuntu 24.04):
+
+* portaldesk: the xdg-desktop-portal RemoteDesktop + ScreenCast
+  portals (CreateSession, SelectDevices with persist_mode=2 and a
+  saved restore_token, SelectSources, Start, OpenPipeWireRemote, then
+  Notify* input). Every call answers through a Request object's
+  Response signal at /org/freedesktop/portal/desktop/request/SENDER/TOKEN
+  (SENDER = unique name without ':' and with '.' -> '_'); subscribe
+  before calling. persist_mode/restore_token belong on SelectDevices;
+  on SelectSources they're an error for remote desktop sessions.
+  Works for any desktop with a RemoteDesktop portal (also GNOME).
+* kwindesk: KWin's zkde_screencast_unstable_v1 (stream_output ->
+  created(node) in the user's normal PipeWire daemon; bind at most
+  version 5, since 6 deprecates created in favor of an object serial)
+  and org_kde_kwin_fake_input (authenticate first; KWin approves it;
+  pointer_motion_absolute in global logical coordinates, evdev buttons
+  and keys, keyboard_keysym from version 6 = Plasma 6), plus the
+  data-control clipboard (zwlr before KWin 6.4, ext from 6.4; same
+  messages, so wlclient.DataControl handles both).
+* KWin trust: from 5.27 through 6.7, KWin offers fake input and
+  screencast only to clients whose /proc/PID/exe matches the first
+  word of Exec= in a .desktop file (searched via KSycoca in
+  applications/ under XDG_DATA_HOME and XDG_DATA_DIRS) listing them in
+  X-KDE-Wayland-Interfaces. 5.27 also checks a sha256 of the binary,
+  so restart the server after replacing it. Plasma 6.8 dropped the
+  check for unsandboxed clients. Verified on 5.27: refused without the
+  file, accepted right after "yardparty kde-setup" wrote it, with no
+  KWin restart.
+* Portal consent: Plasma 5.27's portal shows only a notification, no
+  dialog, when the caller has no app ID, and can't persist remote
+  desktop grants (no restore token comes back). Plasma 6 honors
+  persistence. Plasma 6.3+ skips the dialog for app IDs pre-authorized
+  in the permission store: SetPermission("kde-authorized", true,
+  "remote-desktop", APPID, ["yes"]), as krdp's settings do.
+  "yardparty kde-setup -preauthorize" does that (as the target user,
+  on their session bus).
+* App IDs for unsandboxed apps: xdg-desktop-portal 1.18 derives them
+  from the systemd unit name (app-ID.service or app-ID-RAND.scope;
+  dashes split launcher names, so IDs must be reverse-DNS without
+  dashes); 1.20+ also accepts org.freedesktop.host.portal.Registry.Register
+  as the connection's first call, and requires ID.desktop to exist.
+  The same ID.desktop serves as KWin's trust file.
+* Clipboard portal: only Plasma 6.4+; on older Plasma, portaldesk has
+  no clipboard (kwindesk uses data-control instead).
+* Testing headless is hard: KWin 5.27's virtual backend never emits
+  outputChange, so its screencasts produce no frames (GStreamer gets
+  none either); KWin 6's virtual backend needs a GPU render node for
+  OpenGL (screencast needs GL) and the KDE portal refuses sessions
+  without screencast. Nested KWin in headless sway rendered black on
+  this GPU-less box. So frames, input and the Plasma 6 paths (dialog,
+  restore token, pre-authorization) remain UNTESTED; test on real
+  hardware (the Pi has a GPU and Debian trixie's Plasma 6.3).

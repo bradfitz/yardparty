@@ -64,3 +64,22 @@ func KeyCode(sc uint8, extended bool) uint16 {
 		0x5D: 127, // KEY_COMPOSE
 	}[sc]
 }
+
+// Keysym returns the X keysym for a Unicode code point, as used by
+// keysym-based input APIs (Mutter, the xdg-desktop-portal).
+func Keysym(cp rune) uint32 {
+	if cp >= 0x20 && cp <= 0x7E || cp >= 0xA0 && cp <= 0xFF {
+		return uint32(cp) // Latin-1 keysyms equal their code points
+	}
+	switch cp {
+	case '\b':
+		return 0xFF08 // BackSpace
+	case '\t':
+		return 0xFF09 // Tab
+	case '\r', '\n':
+		return 0xFF0D // Return
+	case 0x1B:
+		return 0xFF1B // Escape
+	}
+	return 0x01000000 | uint32(cp)
+}

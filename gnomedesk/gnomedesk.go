@@ -19,8 +19,8 @@ import (
 	"time"
 
 	"github.com/bradfitz/yardparty/evdev"
-	"github.com/bradfitz/yardparty/fanout"
 	"github.com/bradfitz/yardparty/rdp"
+	"github.com/bradfitz/yardparty/screencast"
 	"github.com/godbus/dbus/v5"
 )
 
@@ -48,17 +48,14 @@ type session struct {
 	rd     dbus.BusObject // RemoteDesktop session
 	sc     dbus.BusObject // ScreenCast session
 	stream dbus.ObjectPath
-	screen *fanout.Screen
-	cap    *capture // PipeWire stream, once started
+	cap    *screencast.Capture
 
-	mu       sync.Mutex
-	err      error
-	closed   chan struct{}
-	pointer  rdp.PointerState
-	shapeSeq uint64
-	surr     uint16 // pending UTF-16 high surrogate
-	clip     clipState
-	refs     int // guarded by sessMu
+	mu     sync.Mutex
+	err    error
+	closed chan struct{}
+	surr   uint16 // pending UTF-16 high surrogate
+	clip   clipState
+	refs   int // guarded by sessMu
 }
 
 var (
@@ -68,10 +65,8 @@ var (
 
 // Desktop is a GNOME monitor.
 type Desktop struct {
-	s     *session
-	view  *fanout.View
-	mu    sync.Mutex // serializes Capture
-	blank rdp.Frame
+	*screencast.View
+	s *session
 }
 
 // New starts (or joins) a Mutter remote desktop session and returns a
@@ -91,7 +86,7 @@ func New(opts Options) (*Desktop, error) {
 		sess = s
 	}
 	sess.refs++
-	return &Desktop{s: sess, view: sess.screen.NewView()}, nil
+	return &Desktop{s: sess, View: sess.cap.NewView()}, nil
 }
 
 func newSession(opts Options) (_ *session, err error) {
@@ -99,7 +94,7 @@ func newSession(opts Options) (_ *session, err error) {
 	if err != nil {
 		return nil, fmt.Errorf("gnomedesk: connecting to the session bus: %w", err)
 	}
-	s := &session{conn: conn, screen: fanout.NewScreen(), closed: make(chan struct{})}
+	s := &session{conn: conn, cap: screencast.New(), closed: make(chan struct{})}
 	defer func() {
 		if err != nil {
 			s.close()
@@ -162,7 +157,7 @@ wait:
 		log.Printf("gnomedesk: clipboard disabled: %v", err)
 	}
 	go s.handleSignals(signals)
-	if s.cap, err = startCapture(s, node); err != nil {
+	if err := s.cap.Start(node); err != nil {
 		return nil, fmt.Errorf("PipeWire: %w", err)
 	}
 	return s, nil
@@ -206,44 +201,16 @@ func (s *session) failed() error {
 
 func (s *session) close() {
 	s.fail(errors.New("closed"))
-	if s.cap != nil {
-		s.cap.close()
-	}
+	s.cap.Close()
 	if s.rd != nil {
 		s.rd.Call(rdSession+".Stop", 0)
 	}
 	s.conn.Close()
 }
 
-// Capture returns the monitor's latest contents and what changed since
-// this Desktop's previous Capture.
-func (d *Desktop) Capture() (*rdp.Frame, error) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	f := d.view.Capture()
-	if f == nil {
-		timeout := make(chan struct{})
-		t := time.AfterFunc(3*time.Second, func() { close(timeout) })
-		d.s.screen.WaitFirst(timeout)
-		t.Stop()
-		f = d.view.Capture()
-	}
-	if f == nil {
-		if err := d.s.failed(); err != nil {
-			return nil, fmt.Errorf("gnomedesk: %w", err)
-		}
-		if d.blank.Pix == nil {
-			d.blank = rdp.Frame{Width: 64, Height: 64, Stride: 256, Pix: make([]byte, 64*256)}
-		}
-		d.blank.DirtyValid, d.blank.Dirty = true, nil
-		return &d.blank, nil
-	}
-	return f, nil
-}
-
 // Close releases the Desktop.
 func (d *Desktop) Close() error {
-	d.view.Close()
+	d.View.Close()
 	sessMu.Lock()
 	defer sessMu.Unlock()
 	d.s.refs--
@@ -284,30 +251,12 @@ func (d *Desktop) Key(e rdp.KeyEvent) {
 			}
 		}
 		s.mu.Unlock()
-		s.notify("NotifyKeyboardKeysym", keysym(cp), e.Down)
+		s.notify("NotifyKeyboardKeysym", evdev.Keysym(cp), e.Down)
 		return
 	}
 	if code := evdev.KeyCode(e.Scancode, e.Extended); code != 0 {
 		s.notify("NotifyKeyboardKeycode", uint32(code), e.Down)
 	}
-}
-
-// keysym returns the X keysym for a Unicode code point.
-func keysym(cp rune) uint32 {
-	if cp >= 0x20 && cp <= 0x7E || cp >= 0xA0 && cp <= 0xFF {
-		return uint32(cp) // Latin-1 keysyms equal their code points
-	}
-	switch cp {
-	case '\b':
-		return 0xFF08 // BackSpace
-	case '\t':
-		return 0xFF09 // Tab
-	case '\r', '\n':
-		return 0xFF0D // Return
-	case 0x1B:
-		return 0xFF1B // Escape
-	}
-	return 0x01000000 | uint32(cp)
 }
 
 // Mouse injects a pointer event.
@@ -367,4 +316,9 @@ func (d *Desktop) SyncToggles(flags uint32) {
 			s.notify("NotifyKeyboardKeycode", k.code, false)
 		}
 	}
+}
+
+// Pointer implements rdp.PointerSource.
+func (d *Desktop) Pointer() (rdp.PointerState, error) {
+	return d.s.cap.Pointer(), nil
 }

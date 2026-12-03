@@ -25,6 +25,7 @@ import (
 	"github.com/bradfitz/yardparty/evdev"
 	"github.com/bradfitz/yardparty/fanout"
 	"github.com/bradfitz/yardparty/rdp"
+	"github.com/bradfitz/yardparty/wlclient"
 	"golang.org/x/sys/unix"
 )
 
@@ -56,7 +57,7 @@ const (
 // session is a connection to the compositor, shared by all Desktops
 // using the same output.
 type session struct {
-	c        *wlConn
+	c        *wlclient.Conn
 	opts     Options
 	registry uint32
 	screen   *fanout.Screen
@@ -75,7 +76,7 @@ type session struct {
 	depMods  uint32 // XKB modifiers held down
 	lockMods uint32 // XKB modifiers locked (Caps Lock, Num Lock)
 
-	clip *clipboard // nil if the compositor lacks wlr-data-control
+	clip *wlclient.DataControl // nil if the compositor lacks data-control
 
 	refs int // Desktops using the session; guarded by sessMu
 }
@@ -99,7 +100,7 @@ func New(opts Options) (*Desktop, error) {
 	sessMu.Lock()
 	defer sessMu.Unlock()
 	if sess != nil && (sess.c.Err() != nil || sess.opts != opts) && sess.refs == 0 {
-		sess.c.close()
+		sess.c.Close()
 		sess = nil
 	}
 	if sess == nil || sess.c.Err() != nil {
@@ -114,13 +115,13 @@ func New(opts Options) (*Desktop, error) {
 }
 
 func newSession(opts Options) (*session, error) {
-	c, err := dialWayland()
+	c, err := wlclient.Dial()
 	if err != nil {
 		return nil, fmt.Errorf("wldesk: connecting to the compositor: %w", err)
 	}
 	s := &session{c: c, opts: opts, screen: fanout.NewScreen(), start: time.Now()}
 	if err := s.init(); err != nil {
-		c.close()
+		c.Close()
 		return nil, fmt.Errorf("wldesk: %w", err)
 	}
 	go s.captureLoop()
@@ -136,55 +137,49 @@ type outputInfo struct {
 
 func (s *session) init() error {
 	c := s.c
-	var globals []global
-	s.registry = c.newID(func(op uint16, a *args) {
-		if op == 0 { // global
-			g := global{name: a.uint(), iface: a.string(), version: a.uint()}
-			globals = append(globals, g)
-		}
-	})
-	if err := c.send(wlDisplayID, 1, (&msg{}).uint(s.registry)); err != nil {
+	registry, globals, err := c.Globals()
+	if err != nil {
 		return err
 	}
-	if err := c.roundtrip(); err != nil {
-		return err
-	}
+	s.registry = registry
 	var outputs []*outputInfo
 	var omu sync.Mutex
 	var vpm, vpmVer, vkm, dcm uint32
 	for _, g := range globals {
 		var err error
-		switch g.iface {
+		switch g.Iface {
 		case "wl_shm":
-			s.shm, _, err = c.bind(s.registry, g, verShm, nil)
+			s.shm, _, err = c.Bind(s.registry, g, verShm, nil)
 		case "wl_seat":
 			if s.seat == 0 {
-				s.seat, _, err = c.bind(s.registry, g, verSeat, nil)
+				s.seat, _, err = c.Bind(s.registry, g, verSeat, nil)
 			}
 		case "wl_output":
 			o := &outputInfo{}
-			o.id, _, err = c.bind(s.registry, g, verOutput, func(op uint16, a *args) {
+			o.id, _, err = c.Bind(s.registry, g, verOutput, func(op uint16, a *wlclient.Args) {
 				omu.Lock()
 				defer omu.Unlock()
 				switch op {
 				case 1: // mode
-					flags, w, h := a.uint(), a.int(), a.int()
+					flags, w, h := a.Uint(), a.Int(), a.Int()
 					if flags&1 != 0 { // current
 						o.w, o.h, o.gotCurrent = int(w), int(h), true
 					}
 				case 4: // name
-					o.name = a.string()
+					o.name = a.String()
 				}
 			})
 			outputs = append(outputs, o)
 		case "zwlr_screencopy_manager_v1":
-			s.screencopy, s.scVer, err = c.bind(s.registry, g, verScreencopy, nil)
+			s.screencopy, s.scVer, err = c.Bind(s.registry, g, verScreencopy, nil)
 		case "zwlr_virtual_pointer_manager_v1":
-			vpm, vpmVer, err = c.bind(s.registry, g, verVPointer, nil)
-		case "zwlr_data_control_manager_v1":
-			dcm, _, err = c.bind(s.registry, g, verDataControl, nil)
+			vpm, vpmVer, err = c.Bind(s.registry, g, verVPointer, nil)
+		case "zwlr_data_control_manager_v1", "ext_data_control_manager_v1":
+			if dcm == 0 || g.Iface == "ext_data_control_manager_v1" {
+				dcm, _, err = c.Bind(s.registry, g, verDataControl, nil)
+			}
 		case "zwp_virtual_keyboard_manager_v1":
-			vkm, _, err = c.bind(s.registry, g, verVKeyboard, nil)
+			vkm, _, err = c.Bind(s.registry, g, verVKeyboard, nil)
 		}
 		if err != nil {
 			return err
@@ -196,7 +191,7 @@ func (s *session) init() error {
 	if s.shm == 0 || len(outputs) == 0 {
 		return errors.New("no wl_shm or wl_output")
 	}
-	if err := c.roundtrip(); err != nil {
+	if err := c.Roundtrip(); err != nil {
 		return err
 	}
 	omu.Lock()
@@ -220,12 +215,12 @@ func (s *session) init() error {
 	omu.Unlock()
 
 	if vpm != 0 {
-		s.pointer = c.newID(nil)
+		s.pointer = c.NewID(nil)
 		var err error
 		if vpmVer >= 2 {
-			err = c.send(vpm, 2, (&msg{}).uint(s.seat).uint(s.output).uint(s.pointer))
+			err = c.Send(vpm, 2, (&wlclient.Msg{}).Uint(s.seat).Uint(s.output).Uint(s.pointer))
 		} else {
-			err = c.send(vpm, 0, (&msg{}).uint(s.seat).uint(s.pointer))
+			err = c.Send(vpm, 0, (&wlclient.Msg{}).Uint(s.seat).Uint(s.pointer))
 		}
 		if err != nil {
 			return err
@@ -241,18 +236,18 @@ func (s *session) init() error {
 		log.Printf("wldesk: no virtual keyboard support; keyboard input disabled")
 	}
 	if dcm != 0 && s.seat != 0 {
-		if err := s.initClipboard(dcm); err != nil {
+		if s.clip, err = wlclient.NewDataControl(c, dcm, s.seat); err != nil {
 			return err
 		}
 	} else {
 		log.Printf("wldesk: no wlr-data-control support; clipboard sharing disabled")
 	}
-	return c.roundtrip()
+	return c.Roundtrip()
 }
 
 func (s *session) initKeyboard(vkm uint32) error {
-	s.keyboard = s.c.newID(nil)
-	if err := s.c.send(vkm, 0, (&msg{}).uint(s.seat).uint(s.keyboard)); err != nil {
+	s.keyboard = s.c.NewID(nil)
+	if err := s.c.Send(vkm, 0, (&wlclient.Msg{}).Uint(s.seat).Uint(s.keyboard)); err != nil {
 		return err
 	}
 	fd, err := unix.MemfdCreate("wldesk-keymap", unix.MFD_CLOEXEC)
@@ -265,7 +260,7 @@ func (s *session) initKeyboard(vkm uint32) error {
 		return err
 	}
 	// format 1 is XKB_V1.
-	return s.c.send(s.keyboard, 0, (&msg{}).uint(1).fd(fd).uint(uint32(len(km))))
+	return s.c.Send(s.keyboard, 0, (&wlclient.Msg{}).Uint(1).FD(fd).Uint(uint32(len(km))))
 }
 
 // shmBuffer is a wl_buffer backed by shared memory.
@@ -292,13 +287,13 @@ func (s *session) newShmBuffer(format, w, h, stride uint32) (*shmBuffer, error) 
 		return nil, err
 	}
 	b := &shmBuffer{mem: mem, format: format, w: w, h: h, stride: stride, memfd: fd}
-	b.pool = s.c.newID(nil)
-	if err := s.c.send(s.shm, 0, (&msg{}).uint(b.pool).fd(fd).int(int32(size))); err != nil {
+	b.pool = s.c.NewID(nil)
+	if err := s.c.Send(s.shm, 0, (&wlclient.Msg{}).Uint(b.pool).FD(fd).Int(int32(size))); err != nil {
 		b.free(s)
 		return nil, err
 	}
-	b.buf = s.c.newID(nil)
-	if err := s.c.send(b.pool, 0, (&msg{}).uint(b.buf).int(0).int(int32(w)).int(int32(h)).int(int32(stride)).uint(format)); err != nil {
+	b.buf = s.c.NewID(nil)
+	if err := s.c.Send(b.pool, 0, (&wlclient.Msg{}).Uint(b.buf).Int(0).Int(int32(w)).Int(int32(h)).Int(int32(stride)).Uint(format)); err != nil {
 		b.free(s)
 		return nil, err
 	}
@@ -307,10 +302,10 @@ func (s *session) newShmBuffer(format, w, h, stride uint32) (*shmBuffer, error) 
 
 func (b *shmBuffer) free(s *session) {
 	if b.buf != 0 {
-		s.c.send(b.buf, 0, nil) // wl_buffer.destroy
+		s.c.Send(b.buf, 0, nil) // wl_buffer.destroy
 	}
 	if b.pool != 0 {
-		s.c.send(b.pool, 1, nil) // wl_shm_pool.destroy
+		s.c.Send(b.pool, 1, nil) // wl_shm_pool.destroy
 	}
 	unix.Munmap(b.mem)
 	unix.Close(b.memfd)
@@ -344,18 +339,18 @@ func (s *session) captureLoop() {
 	for s.c.Err() == nil {
 		t0 := time.Now()
 		evs := make(chan frameEvent, 1024)
-		frame := s.c.newID(func(op uint16, a *args) {
+		frame := s.c.NewID(func(op uint16, a *wlclient.Args) {
 			var e frameEvent
 			e.op = op
 			for i := range e.v {
-				e.v[i] = a.uint()
+				e.v[i] = a.Uint()
 			}
 			select {
 			case evs <- e:
-			case <-s.c.done:
+			case <-s.c.Done():
 			}
 		})
-		if err := s.c.send(s.screencopy, 0, (&msg{}).uint(frame).int(0).uint(s.output)); err != nil {
+		if err := s.c.Send(s.screencopy, 0, (&wlclient.Msg{}).Uint(frame).Int(0).Uint(s.output)); err != nil {
 			break
 		}
 		// Wait for the buffer description.
@@ -378,20 +373,20 @@ func (s *session) captureLoop() {
 					ok = false
 					break describe
 				}
-			case <-s.c.done:
+			case <-s.c.Done():
 				return
 			}
 		}
 		if !ok || !haveShm {
 			log.Printf("wldesk: screencopy failed (shm buffer offered: %v)", haveShm)
-			s.c.send(frame, 1, nil)
+			s.c.Send(frame, 1, nil)
 			time.Sleep(time.Second)
 			continue
 		}
 		switch format {
 		case fmtARGB8888, fmtXRGB8888, fmtABGR8888, fmtXBGR8888:
 		default:
-			s.c.fail(fmt.Errorf("unsupported screencopy format %#x", format))
+			s.c.Fail(fmt.Errorf("unsupported screencopy format %#x", format))
 			return
 		}
 		if buf == nil || buf.format != format || buf.w != w || buf.h != h || buf.stride != stride {
@@ -400,7 +395,7 @@ func (s *session) captureLoop() {
 			}
 			var err error
 			if buf, err = s.newShmBuffer(format, w, h, stride); err != nil {
-				s.c.fail(err)
+				s.c.Fail(err)
 				return
 			}
 			first = true
@@ -412,7 +407,7 @@ func (s *session) captureLoop() {
 		if s.scVer >= 2 && !first {
 			op = 2 // copy_with_damage
 		}
-		if err := s.c.send(frame, op, (&msg{}).uint(buf.buf)); err != nil {
+		if err := s.c.Send(frame, op, (&wlclient.Msg{}).Uint(buf.buf)); err != nil {
 			break
 		}
 		var damage []image.Rectangle
@@ -432,11 +427,11 @@ func (s *session) captureLoop() {
 					ok = false
 					break copying
 				}
-			case <-s.c.done:
+			case <-s.c.Done():
 				return
 			}
 		}
-		s.c.send(frame, 1, nil) // destroy
+		s.c.Send(frame, 1, nil) // destroy
 		if !ok {
 			log.Printf("wldesk: screencopy copy failed")
 			time.Sleep(time.Second)
@@ -518,7 +513,7 @@ func (d *Desktop) Close() error {
 	defer sessMu.Unlock()
 	d.s.refs--
 	if d.s.refs == 0 && d.s == sess {
-		sess.c.close()
+		sess.c.Close()
 		sess = nil
 	}
 	return nil
@@ -542,7 +537,7 @@ func (d *Desktop) Key(e rdp.KeyEvent) {
 	}
 	s.imu.Lock()
 	defer s.imu.Unlock()
-	s.c.send(s.keyboard, 1, (&msg{}).uint(s.now()).uint(uint32(code)).uint(state))
+	s.c.Send(s.keyboard, 1, (&wlclient.Msg{}).Uint(s.now()).Uint(uint32(code)).Uint(state))
 	// wlroots doesn't derive modifier state from a virtual keyboard's
 	// keys, so report it.
 	dep, lock := s.depMods, s.lockMods
@@ -598,7 +593,7 @@ func (s *session) setMods(dep, lock uint32) {
 		return
 	}
 	s.depMods, s.lockMods = dep, lock
-	s.c.send(s.keyboard, 2, (&msg{}).uint(dep).uint(0).uint(lock).uint(0))
+	s.c.Send(s.keyboard, 2, (&wlclient.Msg{}).Uint(dep).Uint(0).Uint(lock).Uint(0))
 }
 
 // Mouse injects a pointer event.
@@ -614,7 +609,7 @@ func (d *Desktop) Mouse(e rdp.MouseEvent) {
 	if !e.NoMove && s.outW > 0 && s.outH > 0 {
 		x := min(max(e.X, 0), s.outW-1)
 		y := min(max(e.Y, 0), s.outH-1)
-		s.c.send(s.pointer, 1, (&msg{}).uint(t).uint(uint32(x)).uint(uint32(y)).uint(uint32(s.outW)).uint(uint32(s.outH)))
+		s.c.Send(s.pointer, 1, (&wlclient.Msg{}).Uint(t).Uint(uint32(x)).Uint(uint32(y)).Uint(uint32(s.outW)).Uint(uint32(s.outH)))
 		sent = true
 	}
 	if btn := evdev.Button(e.Button); btn != 0 {
@@ -622,7 +617,7 @@ func (d *Desktop) Mouse(e rdp.MouseEvent) {
 		if e.Down {
 			state = 1
 		}
-		s.c.send(s.pointer, 2, (&msg{}).uint(t).uint(uint32(btn)).uint(state))
+		s.c.Send(s.pointer, 2, (&wlclient.Msg{}).Uint(t).Uint(uint32(btn)).Uint(state))
 		sent = true
 	}
 	// RDP wheel deltas are 120 per notch, positive away from the user
@@ -630,12 +625,12 @@ func (d *Desktop) Mouse(e rdp.MouseEvent) {
 	// Wayland axis values are positive down and right, conventionally
 	// 15 per notch.
 	axis := func(a uint32, delta int) {
-		s.c.send(s.pointer, 5, (&msg{}).uint(0)) // axis_source: wheel
+		s.c.Send(s.pointer, 5, (&wlclient.Msg{}).Uint(0)) // axis_source: wheel
 		v := float64(delta) / 120 * 15
 		if n := delta / 120; n != 0 {
-			s.c.send(s.pointer, 7, (&msg{}).uint(t).uint(a).fixed(v).int(int32(n)))
+			s.c.Send(s.pointer, 7, (&wlclient.Msg{}).Uint(t).Uint(a).Fixed(v).Int(int32(n)))
 		} else {
-			s.c.send(s.pointer, 3, (&msg{}).uint(t).uint(a).fixed(v))
+			s.c.Send(s.pointer, 3, (&wlclient.Msg{}).Uint(t).Uint(a).Fixed(v))
 		}
 		sent = true
 	}
@@ -646,7 +641,7 @@ func (d *Desktop) Mouse(e rdp.MouseEvent) {
 		axis(1, e.HWheel)
 	}
 	if sent {
-		s.c.send(s.pointer, 4, nil) // frame
+		s.c.Send(s.pointer, 4, nil) // frame
 	}
 }
 
@@ -666,4 +661,28 @@ func (d *Desktop) SyncToggles(flags uint32) {
 	s.imu.Lock()
 	defer s.imu.Unlock()
 	s.setMods(s.depMods, lock)
+}
+
+// ClipboardSequence implements rdp.Clipboard.
+func (d *Desktop) ClipboardSequence() uint32 {
+	if d.s.clip == nil {
+		return 0
+	}
+	return d.s.clip.Sequence()
+}
+
+// ClipboardText implements rdp.Clipboard.
+func (d *Desktop) ClipboardText() (string, bool) {
+	if d.s.clip == nil {
+		return "", false
+	}
+	return d.s.clip.Text()
+}
+
+// SetClipboardText implements rdp.Clipboard.
+func (d *Desktop) SetClipboardText(text string) (uint32, error) {
+	if d.s.clip == nil {
+		return 0, nil
+	}
+	return d.s.clip.SetText(text)
 }

@@ -21,6 +21,7 @@ const gfxChannelName = "Microsoft::Windows::RDS::Graphics"
 const (
 	gfxWireToSurface1     = 0x0001
 	gfxSolidFill          = 0x0004
+	gfxSurfaceToSurface   = 0x0005
 	gfxCreateSurface      = 0x0009
 	gfxDeleteSurface      = 0x000A
 	gfxStartFrame         = 0x000B
@@ -88,6 +89,7 @@ type gfxHandler struct {
 	stRTTMax   time.Duration
 	stAcks     int
 	stThrottle int // frame loop ticks skipped waiting for acknowledgements
+	stMoves    int
 	stSince    time.Time
 }
 
@@ -115,12 +117,12 @@ func (g *gfxHandler) maybeLogStats() {
 		if g.stAcks > 0 {
 			avg = g.stRTTSum / time.Duration(g.stAcks)
 		}
-		g.c.vlogf("gfx stats: %.1f frames/s, %.0f KB/s, encode %v/frame, ack RTT avg %v max %v, %d throttled ticks",
-			float64(g.stFrames)/el.Seconds(), float64(g.stBytes)/1024/el.Seconds(),
+		g.c.vlogf("gfx stats: %.1f frames/s, %.0f KB/s, %d moves, encode %v/frame, ack RTT avg %v max %v, %d throttled ticks",
+			float64(g.stFrames)/el.Seconds(), float64(g.stBytes)/1024/el.Seconds(), g.stMoves,
 			(g.stEncode / time.Duration(g.stFrames)).Round(time.Microsecond),
 			avg.Round(time.Millisecond), g.stRTTMax.Round(time.Millisecond), g.stThrottle)
 	}
-	g.stFrames, g.stBytes, g.stEncode, g.stRTTSum, g.stRTTMax, g.stAcks, g.stThrottle = 0, 0, 0, 0, 0, 0, 0
+	g.stFrames, g.stBytes, g.stEncode, g.stRTTSum, g.stRTTMax, g.stAcks, g.stThrottle, g.stMoves = 0, 0, 0, 0, 0, 0, 0, 0
 	g.stSince = time.Now()
 }
 
@@ -272,6 +274,10 @@ func (g *gfxHandler) handlePDU(cmd uint16, body []byte) error {
 			g.suspendAck = susp
 			g.c.vlogf("gfx: client suspend acknowledgements = %v", susp)
 		}
+		select {
+		case g.c.ackWake <- struct{}{}:
+		default:
+		}
 		if t, ok := g.sentAt[id]; ok {
 			rtt := time.Since(t)
 			g.stRTTSum += rtt
@@ -284,7 +290,6 @@ func (g *gfxHandler) handlePDU(cmd uint16, body []byte) error {
 			}
 		}
 		g.mu.Unlock()
-		g.c.poke()
 	case gfxQoEFrameAck:
 	default:
 		g.c.vlogf("gfx: ignoring command %#x", cmd)
@@ -381,12 +386,13 @@ const rfxThreshold = 0.30
 type frameStats struct {
 	bytes                 int
 	planarTiles, rfxTiles int
+	moves                 int
 }
 
 // sendFrame sends the rectangles rs (64x64-aligned tiles) of f as one
 // GFX frame: lossless planar tiles where planar compresses well, and a
 // RemoteFX message for the rest, unless useRFX is false.
-func (g *gfxHandler) sendFrame(f *Frame, rs []image.Rectangle, alphaPlane, useRFX bool) (frameStats, error) {
+func (g *gfxHandler) sendFrame(f *Frame, moves []Move, rs []image.Rectangle, alphaPlane, useRFX bool) (frameStats, error) {
 	g.mu.Lock()
 	id := g.nextFrame
 	g.nextFrame++
@@ -401,8 +407,22 @@ func (g *gfxHandler) sendFrame(f *Frame, rs []image.Rectangle, alphaPlane, useRF
 	sw.u32(gfxTimestamp(time.Now()))
 	sw.u32(id)
 	pdus = append(pdus, gfxPDU(gfxStartFrame, sw.b)...)
+	for _, m := range moves {
+		mw := &writer{}
+		mw.u16(gfxSurfaceID) // source
+		mw.u16(gfxSurfaceID) // destination
+		mw.u16(uint16(m.Src.X))
+		mw.u16(uint16(m.Src.Y))
+		mw.u16(uint16(m.Src.X + m.Dst.Dx()))
+		mw.u16(uint16(m.Src.Y + m.Dst.Dy()))
+		mw.u16(1) // destPtsCount
+		mw.u16(uint16(m.Dst.Min.X))
+		mw.u16(uint16(m.Dst.Min.Y))
+		pdus = append(pdus, gfxPDU(gfxSurfaceToSurface, mw.b)...)
+	}
 	start := time.Now()
 	var st frameStats
+	st.moves = len(moves)
 	// Encode tiles in parallel: they're independent, and on a busy
 	// screen encoding on one core took 50-170ms per frame.
 	encoded := make([][]byte, len(rs))
@@ -435,6 +455,7 @@ func (g *gfxHandler) sendFrame(f *Frame, rs []image.Rectangle, alphaPlane, useRF
 	}
 	g.sentAt[id] = time.Now() // before sending, so a fast ack finds it
 	g.stFrames++
+	g.stMoves += st.moves
 	g.stBytes += st.bytes
 	g.stEncode += enc
 	g.mu.Unlock()

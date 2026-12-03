@@ -70,3 +70,38 @@ func TestCloneFrameDirty(t *testing.T) {
 		t.Error("full clone didn't copy everything")
 	}
 }
+
+func TestApplyMove(t *testing.T) {
+	mk := func() *Frame {
+		f := &Frame{Width: 8, Height: 8, Stride: 32, Pix: make([]byte, 256)}
+		for y := range 8 {
+			for x := range 8 {
+				f.Pix[y*32+x*4] = byte(y*8 + x)
+			}
+		}
+		return f
+	}
+	at := func(f *Frame, x, y int) byte { return f.Pix[y*32+x*4] }
+	// Scroll up by 2 (overlapping).
+	f := mk()
+	f.ApplyMove(Move{Src: image.Pt(0, 2), Dst: image.Rect(0, 0, 8, 6)})
+	for y := range 6 {
+		if got := at(f, 3, y); got != byte((y+2)*8+3) {
+			t.Fatalf("scroll up: (3,%d) = %d", y, got)
+		}
+	}
+	// Scroll down by 2 (overlapping, needs bottom-up copying).
+	f = mk()
+	f.ApplyMove(Move{Src: image.Pt(0, 0), Dst: image.Rect(0, 2, 8, 8)})
+	for y := 2; y < 8; y++ {
+		if got := at(f, 3, y); got != byte((y-2)*8+3) {
+			t.Fatalf("scroll down: (3,%d) = %d", y, got)
+		}
+	}
+	// Move right by 1 within rows (overlapping horizontally).
+	f = mk()
+	f.ApplyMove(Move{Src: image.Pt(0, 0), Dst: image.Rect(1, 0, 8, 8)})
+	if got := at(f, 7, 4); got != byte(4*8+6) {
+		t.Fatalf("move right: (7,4) = %d", got)
+	}
+}

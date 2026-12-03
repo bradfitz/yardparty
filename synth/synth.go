@@ -5,6 +5,7 @@ package synth
 
 import (
 	"fmt"
+	"image"
 	"log"
 	"math"
 	"sync"
@@ -21,8 +22,11 @@ type Desktop struct {
 	mx, my int
 	keys   int
 	down   bool
-	frame  rdp.Frame
-	Logf   func(string, ...any)
+
+	scrolling bool // F7 toggles: the gradient band below y=100 scrolls up
+	yoff      int
+	frame     rdp.Frame
+	Logf      func(string, ...any)
 }
 
 // New returns a synthetic desktop of the given size.
@@ -38,13 +42,28 @@ func (d *Desktop) Capture() (*rdp.Frame, error) {
 		f.Width, f.Height, f.Stride = d.w, d.h, d.w*4
 		f.Pix = make([]byte, d.w*d.h*4)
 	}
+	f.DirtyValid, f.Dirty, f.Moves = false, nil, nil
+	if d.scrolling {
+		// Scroll the band below y=100 up by 8 pixels and report it as a
+		// move, like Desktop Duplication would. Everything is marked
+		// dirty (a valid superset), so the overlays drawn on top stay
+		// correct.
+		d.yoff += 8
+		f.DirtyValid = true
+		f.Dirty = []image.Rectangle{f.Bounds()}
+		f.Moves = []rdp.Move{{Src: image.Pt(0, 108), Dst: image.Rect(0, 100, d.w, d.h-8)}}
+	}
 	for y := range d.h {
 		row := f.Pix[y*f.Stride:]
+		gy := y
+		if y >= 100 {
+			gy = 100 + (y-100+d.yoff)%(d.h-100)
+		}
 		for x := range d.w {
 			p := row[x*4:]
-			p[0] = byte(x * 255 / d.w) // B
-			p[1] = byte(y * 255 / d.h) // G
-			p[2] = 0x40                // R
+			p[0] = byte(x * 255 / d.w)  // B
+			p[1] = byte(gy * 255 / d.h) // G
+			p[2] = byte(0x40 + gy%32*4) // R, striped so scrolling is visible
 			p[3] = 0xFF
 		}
 	}
@@ -80,6 +99,12 @@ func (d *Desktop) Key(e rdp.KeyEvent) {
 		// exercise server-to-client clipboard sharing.
 		if e.Scancode == 0x3F && !e.IsUnicode {
 			SetLocalClipboard(fmt.Sprintf("hello from synth %d", n))
+		}
+		// F7 toggles scrolling, to exercise move rectangles.
+		if e.Scancode == 0x41 && !e.IsUnicode {
+			d.mu.Lock()
+			d.scrolling = !d.scrolling
+			d.mu.Unlock()
 		}
 		// F6 toggles the desktop size, to exercise reactivation.
 		if e.Scancode == 0x40 && !e.IsUnicode {

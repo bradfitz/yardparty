@@ -171,6 +171,7 @@ type viewState struct {
 	// Regions changed by captures since prev was sent, valid only if
 	// dirtyValid.
 	dirty      []image.Rectangle
+	moves      []rdp.Move
 	dirtyValid bool
 }
 
@@ -192,6 +193,7 @@ func handle(desk rdp.Desktop, views map[uint32]*viewState, typ byte, payload []b
 		for _, vs := range views {
 			if f.DirtyValid {
 				vs.dirty = append(vs.dirty, f.Dirty...)
+				vs.moves = append(vs.moves, f.Moves...)
 			} else {
 				vs.dirtyValid = false
 			}
@@ -204,11 +206,27 @@ func handle(desk rdp.Desktop, views map[uint32]*viewState, typ byte, payload []b
 		prev := vs.prev
 		e.u32(uint32(f.Width))
 		e.u32(uint32(f.Height))
+		full := prev == nil || prev.Width != f.Width || prev.Height != f.Height
+		useDirty := !full && vs.dirtyValid
+		// Moves go first: the client applies them to its mirror, and we
+		// apply them to prev, so only genuinely new pixels are sent.
+		var moves []rdp.Move
+		if useDirty {
+			moves = vs.moves
+		}
+		e.u32(uint32(len(moves)))
+		for _, m := range moves {
+			e.u16(uint16(m.Src.X))
+			e.u16(uint16(m.Src.Y))
+			e.u16(uint16(m.Dst.Min.X))
+			e.u16(uint16(m.Dst.Min.Y))
+			e.u16(uint16(m.Dst.Max.X))
+			e.u16(uint16(m.Dst.Max.Y))
+			prev.ApplyMove(m)
+		}
 		countAt := len(e.b)
 		e.u32(0)
 		n := 0
-		full := prev == nil || prev.Width != f.Width || prev.Height != f.Height
-		useDirty := !full && vs.dirtyValid
 		for ty := 0; ty < f.Height; ty += tileSize {
 			for tx := 0; tx < f.Width; tx += tileSize {
 				tw, th := min(tileSize, f.Width-tx), min(tileSize, f.Height-ty)
@@ -236,7 +254,7 @@ func handle(desk rdp.Desktop, views map[uint32]*viewState, typ byte, payload []b
 		} else {
 			vs.prev = cloneFrame(prev, f)
 		}
-		vs.dirty, vs.dirtyValid = vs.dirty[:0], true
+		vs.dirty, vs.moves, vs.dirtyValid = vs.dirty[:0], vs.moves[:0], true
 	case reqCloseView:
 		delete(views, d.u32())
 	case reqPointer:
@@ -442,7 +460,6 @@ func (c *Client) CaptureInto(view uint32, mirror *rdp.Frame) (*rdp.Frame, error)
 	}
 	d := &dec{b: resp}
 	w, h := int(d.u32()), int(d.u32())
-	n := int(d.u32())
 	if d.err != nil || w <= 0 || h <= 0 || w > 1<<14 || h > 1<<14 {
 		return nil, fmt.Errorf("deskipc: bad capture header")
 	}
@@ -450,10 +467,29 @@ func (c *Client) CaptureInto(view uint32, mirror *rdp.Frame) (*rdp.Frame, error)
 	if resized {
 		mirror = &rdp.Frame{Width: w, Height: h, Stride: w * 4, Pix: make([]byte, w*h*4)}
 	}
-	// Exactly the tiles received changed, so report them as the dirty
-	// regions (unless the mirror was just reallocated).
+	// Exactly the moves and tiles received changed the mirror, so
+	// report them (unless the mirror was just reallocated).
 	mirror.DirtyValid = !resized
 	mirror.Dirty = mirror.Dirty[:0]
+	mirror.Moves = mirror.Moves[:0]
+	nm := int(d.u32())
+	if d.err != nil || nm > 1<<16 {
+		return nil, fmt.Errorf("deskipc: bad move count")
+	}
+	for range nm {
+		m := rdp.Move{Src: image.Pt(int(d.u16()), int(d.u16()))}
+		m.Dst = image.Rect(int(d.u16()), int(d.u16()), int(d.u16()), int(d.u16()))
+		if d.err != nil {
+			return nil, d.err
+		}
+		mirror.ApplyMove(m)
+		mirror.Moves = append(mirror.Moves, m)
+		mirror.Dirty = append(mirror.Dirty, m.Dst)
+	}
+	n := int(d.u32())
+	if d.err != nil {
+		return nil, d.err
+	}
 	for range n {
 		tx, ty, tw, th := int(d.u16()), int(d.u16()), int(d.u16()), int(d.u16())
 		if d.err != nil || tx+tw > w || ty+th > h {

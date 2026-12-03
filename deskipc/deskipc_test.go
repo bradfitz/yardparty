@@ -164,3 +164,40 @@ func TestResize(t *testing.T) {
 		t.Fatalf("after RestoreSize: %dx%d", f.Width, f.Height)
 	}
 }
+
+func TestMovesRoundTrip(t *testing.T) {
+	a, b := net.Pipe()
+	desk := synth.New(320, 240)
+	desk.Logf = func(string, ...any) {}
+	go Serve(a, desk)
+	c := NewClient(b)
+	defer c.Close()
+	f, err := c.CaptureInto(1, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	desk.Key(rdp.KeyEvent{Down: true, Scancode: 0x41}) // F7: start scrolling
+	sawMoves := false
+	for i := range 5 {
+		if f, err = c.CaptureInto(1, f); err != nil {
+			t.Fatal(err)
+		}
+		sawMoves = sawMoves || len(f.Moves) > 0
+		want, _ := desk.Capture() // note: advances the scroll again
+		_ = want
+		_ = i
+	}
+	if !sawMoves {
+		t.Fatal("no moves transferred")
+	}
+	// Compare a fresh capture through the pipe with the desktop's next
+	// frame computed directly: stop scrolling first so they match.
+	desk.Key(rdp.KeyEvent{Down: true, Scancode: 0x41}) // F7: stop
+	if f, err = c.CaptureInto(1, f); err != nil {
+		t.Fatal(err)
+	}
+	want, _ := desk.Capture()
+	if !bytes.Equal(f.Pix, want.Pix) {
+		t.Fatal("mirror differs from desktop after moves")
+	}
+}

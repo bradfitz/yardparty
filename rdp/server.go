@@ -120,6 +120,10 @@ type conn struct {
 	// sequence (a desktop size change).
 	reactivated chan struct{}
 
+	// ackWake receives a value when the client acknowledges a GFX
+	// frame; the frame loop only listens while throttled.
+	ackWake chan struct{}
+
 	reactivating atomic.Bool // for debug logging
 
 	mu         sync.Mutex
@@ -169,7 +173,7 @@ func (c *conn) readMCS() (*domainPDU, error) {
 // ServeConn serves a single client connection until it disconnects.
 func (s *Server) ServeConn(nc net.Conn) error {
 	defer nc.Close()
-	c := &conn{s: s, raw: nc, shareID: 0x103EA, wake: make(chan struct{}, 1), reactivated: make(chan struct{}, 1)}
+	c := &conn{s: s, raw: nc, shareID: 0x103EA, wake: make(chan struct{}, 1), reactivated: make(chan struct{}, 1), ackWake: make(chan struct{}, 1)}
 	// Keep the kernel send buffer small so that a slow link pushes back
 	// on the frame loop quickly (and skipped frames merge into the next
 	// one) instead of queueing seconds of frames. Clients like the
@@ -667,11 +671,16 @@ func (c *conn) frameLoop(ctx context.Context) error {
 				return err
 			}
 		}
+		var ackWake chan struct{}
+		if throttled {
+			ackWake = c.ackWake
+		}
 		select {
 		case <-ctx.Done():
 			return nil
 		case <-t.C:
 		case <-c.wake:
+		case <-ackWake:
 		}
 	}
 }
@@ -711,15 +720,30 @@ func (c *conn) resize(ctx context.Context, w, h int) error {
 // sendChangesGFX sends the tiles of cur that differ from prev as one GFX
 // frame.
 func (c *conn) sendChangesGFX(prev, cur *Frame) error {
+	// Screen-to-screen moves (scrolling, window drags) become cheap
+	// SurfaceToSurface copies. Applying them to prev, our model of the
+	// client's surface, leaves only genuinely new pixels to send.
+	var moves []Move
+	if prev != nil && cur.DirtyValid && !c.s.exp("nomoves") {
+		bounds := cur.Bounds()
+		for _, m := range cur.Moves {
+			src := m.Dst.Add(m.Src.Sub(m.Dst.Min))
+			if m.Dst.Empty() || !m.Dst.In(bounds) || !src.In(bounds) {
+				continue
+			}
+			prev.ApplyMove(m)
+			moves = append(moves, m)
+		}
+	}
 	rects := changedTiles(prev, cur)
-	if len(rects) == 0 {
+	if len(rects) == 0 && len(moves) == 0 {
 		return nil
 	}
 	// GFX surfaces are XRGB, so planar data carries no alpha plane
 	// unless the gfxalpha experiment asks for one. Classic RemoteFX
 	// (CAVIDEO) is off by default: the macOS Windows App rejects it
 	// ("Invalid codec ID was used"); mstsc and FreeRDP accept it.
-	st, err := c.gfx.sendFrame(cur, rects, c.s.exp("gfxalpha"), c.s.exp("rfx"))
+	st, err := c.gfx.sendFrame(cur, moves, rects, c.s.exp("gfxalpha"), c.s.exp("rfx"))
 	if prev == nil {
 		c.vlogf("gfx full frame %dx%d: %d planar + %d RemoteFX tiles, %d bytes (%.1f%% of raw 32bpp)",
 			cur.Width, cur.Height, st.planarTiles, st.rfxTiles, st.bytes, 100*float64(st.bytes)/float64(cur.Width*cur.Height*4))

@@ -11,6 +11,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/tailscale/winrdp/rdp"
 	"golang.org/x/sys/windows"
 )
 
@@ -210,7 +211,7 @@ func (d *dupl) close() {
 // lost after a desktop switch or mode change), after which the dupl must
 // be closed and recreated. The caller then reads the regions out of the
 // staging texture with readback.
-func (d *dupl) acquire(timeoutMS uint32) ([]image.Rectangle, error) {
+func (d *dupl) acquire(timeoutMS uint32) ([]image.Rectangle, []rdp.Move, error) {
 	var fi frameInfo
 	var res com
 	hr := d.dup.call(vtDuplAcquireNextFrame, uintptr(timeoutMS), uintptr(unsafe.Pointer(&fi)), uintptr(unsafe.Pointer(&res)))
@@ -219,33 +220,34 @@ func (d *dupl) acquire(timeoutMS uint32) ([]image.Rectangle, error) {
 	case dxgiErrorWaitTimeout:
 		d.statTimeouts++
 		d.logStats()
-		return nil, errDXGITimeout
+		return nil, nil, errDXGITimeout
 	case dxgiErrorAccessLost:
-		return nil, errors.New("DXGI access lost")
+		return nil, nil, errors.New("DXGI access lost")
 	default:
-		return nil, fmt.Errorf("AcquireNextFrame: %#x", hr)
+		return nil, nil, fmt.Errorf("AcquireNextFrame: %#x", hr)
 	}
 	defer d.dup.call(vtDuplReleaseFrame)
 	defer res.release()
 	if fi.LastPresentTime == 0 && !d.fresh {
-		return nil, errDXGITimeout // only the pointer changed
+		return nil, nil, errDXGITimeout // only the pointer changed
 	}
 
 	var dirty []image.Rectangle
+	var moves []rdp.Move
 	full := image.Rect(0, 0, d.w, d.h)
 	if d.fresh || fi.TotalMetadataSize == 0 {
 		dirty = []image.Rectangle{full}
 	} else {
 		var err error
-		if dirty, err = d.rects(fi.TotalMetadataSize); err != nil {
-			dirty = []image.Rectangle{full}
+		if dirty, moves, err = d.rects(fi.TotalMetadataSize); err != nil {
+			dirty, moves = []image.Rectangle{full}, nil
 		}
 	}
 	d.fresh = false
 
 	tex, err := res.query(&iidTexture2D)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer tex.release()
 	// Copy only the dirty regions to the staging texture; copying the
@@ -263,7 +265,7 @@ func (d *dupl) acquire(timeoutMS uint32) ([]image.Rectangle, error) {
 		d.statPixels += r.Dx() * r.Dy()
 	}
 	d.statFrames++
-	return out, nil
+	return out, moves, nil
 }
 
 // readback copies regions rs of the staging texture into pix (top-down
@@ -284,28 +286,31 @@ func (d *dupl) readback(pix []byte, rs []image.Rectangle) error {
 	return nil
 }
 
-// rects returns the frame's dirty and moved-to regions.
-func (d *dupl) rects(size uint32) ([]image.Rectangle, error) {
+// rects returns the frame's dirty regions (including move destinations)
+// and its moves.
+func (d *dupl) rects(size uint32) ([]image.Rectangle, []rdp.Move, error) {
 	if len(d.rectBuf) < int(size) {
 		d.rectBuf = make([]byte, size)
 	}
 	var out []image.Rectangle
+	var moves []rdp.Move
 	var n uint32
 	if hr := d.dup.call(vtDuplGetFrameMoveRects, uintptr(len(d.rectBuf)), uintptr(unsafe.Pointer(&d.rectBuf[0])), uintptr(unsafe.Pointer(&n))); hr != 0 {
-		return nil, fmt.Errorf("GetFrameMoveRects: %#x", hr)
+		return nil, nil, fmt.Errorf("GetFrameMoveRects: %#x", hr)
 	}
-	moves := unsafe.Slice((*moveRect)(unsafe.Pointer(&d.rectBuf[0])), int(n)/int(unsafe.Sizeof(moveRect{})))
-	for _, m := range moves {
-		out = append(out, image.Rect(int(m.Dst.Left), int(m.Dst.Top), int(m.Dst.Right), int(m.Dst.Bottom)))
+	for _, m := range unsafe.Slice((*moveRect)(unsafe.Pointer(&d.rectBuf[0])), int(n)/int(unsafe.Sizeof(moveRect{}))) {
+		dst := image.Rect(int(m.Dst.Left), int(m.Dst.Top), int(m.Dst.Right), int(m.Dst.Bottom))
+		out = append(out, dst)
+		moves = append(moves, rdp.Move{Src: image.Pt(int(m.SrcX), int(m.SrcY)), Dst: dst})
 	}
 	if hr := d.dup.call(vtDuplGetFrameDirtyRect, uintptr(len(d.rectBuf)), uintptr(unsafe.Pointer(&d.rectBuf[0])), uintptr(unsafe.Pointer(&n))); hr != 0 {
-		return nil, fmt.Errorf("GetFrameDirtyRects: %#x", hr)
+		return nil, nil, fmt.Errorf("GetFrameDirtyRects: %#x", hr)
 	}
 	rs := unsafe.Slice((*rect)(unsafe.Pointer(&d.rectBuf[0])), int(n)/int(unsafe.Sizeof(rect{})))
 	for _, r := range rs {
 		out = append(out, image.Rect(int(r.Left), int(r.Top), int(r.Right), int(r.Bottom)))
 	}
-	return out, nil
+	return out, moves, nil
 }
 
 // logStats logs capture statistics every 30 seconds when verbose.

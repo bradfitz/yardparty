@@ -16,6 +16,45 @@ type Frame struct {
 	// false, any part of the frame may have changed.
 	DirtyValid bool
 	Dirty      []image.Rectangle
+
+	// Moves, valid only if DirtyValid, lists regions that were copied
+	// within the screen since the previous frame (scrolling, window
+	// drags), in the order they happened, before the content changes in
+	// Dirty. Move destinations are also included in Dirty, so consumers
+	// may ignore Moves.
+	Moves []Move
+}
+
+// Move describes a copy of the rectangle of size Dst.Size() at Src to
+// Dst.
+type Move struct {
+	Src image.Point
+	Dst image.Rectangle
+}
+
+// ApplyMove copies m within f, as a client applying a screen-to-screen
+// copy would, handling overlap.
+func (f *Frame) ApplyMove(m Move) {
+	b := f.Bounds()
+	dst := m.Dst.Intersect(b)
+	src := dst.Add(m.Src.Sub(m.Dst.Min))
+	if dst.Empty() || !src.In(b) {
+		return
+	}
+	n := dst.Dx() * 4
+	row := func(y int) {
+		sy := y - dst.Min.Y + src.Min.Y
+		copy(f.Pix[y*f.Stride+dst.Min.X*4:y*f.Stride+dst.Min.X*4+n], f.Pix[sy*f.Stride+src.Min.X*4:])
+	}
+	if dst.Min.Y > src.Min.Y {
+		for y := dst.Max.Y - 1; y >= dst.Min.Y; y-- {
+			row(y)
+		}
+	} else {
+		for y := dst.Min.Y; y < dst.Max.Y; y++ {
+			row(y)
+		}
+	}
 }
 
 // Bounds returns the frame's rectangle.

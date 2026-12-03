@@ -28,6 +28,7 @@ type dxgiCapturer struct {
 	w, h    int
 	pix     []byte
 	pending []image.Rectangle // regions changed since the last snapshot
+	moves   []rdp.Move        // moves since the last snapshot, in order
 	desktop string
 }
 
@@ -99,12 +100,13 @@ func (c *dxgiCapturer) loop() {
 			}
 			c.gen++ // the first frame from the new duplication is full
 			c.pending = c.pending[:0]
+			c.moves = c.moves[:0]
 			c.mu.Unlock()
 		}
 		// Each AcquireNextFrame timeout costs several milliseconds of
 		// CPU, so wait long; changes, desktop switches and mode changes
 		// all end the wait early.
-		dirty, err := dx.acquire(1000)
+		dirty, moves, err := dx.acquire(1000)
 		if err == errDXGITimeout {
 			continue
 		}
@@ -112,6 +114,7 @@ func (c *dxgiCapturer) loop() {
 			c.mu.Lock()
 			err = dx.readback(c.pix, dirty)
 			c.pending = append(c.pending, dirty...)
+			c.moves = append(c.moves, moves...)
 			// Only report ready once pix holds a real frame.
 			c.ok = err == nil
 			c.mu.Unlock()
@@ -139,12 +142,15 @@ func (c *dxgiCapturer) snapshot(dst *rdp.Frame, gen *int) bool {
 			*dst = rdp.Frame{Width: c.w, Height: c.h, Stride: c.w * 4, Pix: make([]byte, c.w*c.h*4)}
 		}
 		copy(dst.Pix, c.pix)
-		dst.DirtyValid, dst.Dirty = false, nil
+		dst.DirtyValid, dst.Dirty, dst.Moves = false, nil, nil
 		*gen = c.gen
 		c.pending = c.pending[:0]
+		c.moves = c.moves[:0]
 		return true
 	}
 	dst.Dirty = append(dst.Dirty[:0], c.pending...)
+	dst.Moves = append(dst.Moves[:0], c.moves...)
+	c.moves = c.moves[:0]
 	dst.DirtyValid = true
 	stride := c.w * 4
 	for _, r := range c.pending {

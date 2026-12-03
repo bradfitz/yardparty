@@ -17,3 +17,5 @@ func authenticate(ci *rdp.ConnInfo) error {
 }
 
 func nlaAuthenticator() rdp.Authenticator { return nil }
+
+func runSubcommand(args []string) bool { return false }

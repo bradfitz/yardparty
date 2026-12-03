@@ -73,19 +73,15 @@ func AuthorizeNLA(sc rdp.SecurityContext, allowed []string) error {
 	return authorizeToken(tok, allowed)
 }
 
-// authorizeToken reports whether the user of tok is the user that owns
-// this process (and therefore the shared desktop) or is named in allowed
-// (as "user" or "DOMAIN\user", case-insensitively).
+// authorizeToken reports whether the user of tok is the desktop's owner
+// (see desktopOwner) or is named in allowed (as "user" or
+// "DOMAIN\user", case-insensitively).
 func authorizeToken(tok windows.Token, allowed []string) error {
 	tu, err := tok.GetTokenUser()
 	if err != nil {
 		return err
 	}
-	me, err := windows.GetCurrentProcessToken().GetTokenUser()
-	if err != nil {
-		return err
-	}
-	if windows.EqualSid(tu.User.Sid, me.User.Sid) {
+	if owner, err := desktopOwner(); err == nil && owner != nil && windows.EqualSid(tu.User.Sid, owner) {
 		return nil
 	}
 	if len(allowed) > 0 {
@@ -98,4 +94,32 @@ func authorizeToken(tok windows.Token, allowed []string) error {
 		}
 	}
 	return ErrNotAuthorized
+}
+
+// desktopOwner returns the SID of the user whose desktop is being
+// shared: the user running this process, or, if this process runs as
+// SYSTEM (as the service's helper), the user logged in to this process's
+// session. It returns nil if nobody is logged in.
+func desktopOwner() (*windows.SID, error) {
+	me, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		return nil, err
+	}
+	if !me.User.Sid.IsWellKnown(windows.WinLocalSystemSid) {
+		return me.User.Sid, nil
+	}
+	var session uint32
+	if err := windows.ProcessIdToSessionId(windows.GetCurrentProcessId(), &session); err != nil {
+		return nil, err
+	}
+	var ut windows.Token
+	if err := windows.WTSQueryUserToken(session, &ut); err != nil {
+		return nil, nil // no user logged in to this session
+	}
+	defer ut.Close()
+	tu, err := ut.GetTokenUser()
+	if err != nil {
+		return nil, err
+	}
+	return tu.User.Sid, nil
 }

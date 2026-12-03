@@ -7,6 +7,7 @@ import (
 	"os"
 	"unsafe"
 
+	"github.com/tailscale/winrdp/evdev"
 	"github.com/tailscale/winrdp/rdp"
 )
 
@@ -39,12 +40,6 @@ const (
 
 	absX = 0x00
 	absY = 0x01
-
-	btnLeft   = 0x110
-	btnRight  = 0x111
-	btnMiddle = 0x112
-	btnSide   = 0x113
-	btnExtra  = 0x114
 
 	busVirtual = 0x06
 )
@@ -97,7 +92,7 @@ func newUinput(w, h int) (*uinput, error) {
 	for k := 1; k < 256; k++ {
 		try(set(uiSetKeyBit, k))
 	}
-	for _, b := range []int{btnLeft, btnRight, btnMiddle, btnSide, btnExtra} {
+	for _, b := range []int{evdev.BtnLeft, evdev.BtnRight, evdev.BtnMiddle, evdev.BtnSide, evdev.BtnExtra} {
 		try(set(uiSetKeyBit, b))
 	}
 	for _, r := range []int{relWheel, relHWheel, relWheelHiRes, relHWheelHiRes} {
@@ -148,11 +143,7 @@ func (u *uinput) mouse(e rdp.MouseEvent) {
 			inputEvent{Type: evAbs, Code: absX, Value: int32(e.X)},
 			inputEvent{Type: evAbs, Code: absY, Value: int32(e.Y)})
 	}
-	btn := map[rdp.MouseButton]uint16{
-		rdp.ButtonLeft: btnLeft, rdp.ButtonRight: btnRight, rdp.ButtonMiddle: btnMiddle,
-		rdp.ButtonX1: btnSide, rdp.ButtonX2: btnExtra,
-	}[e.Button]
-	if btn != 0 {
+	if btn := evdev.Button(e.Button); btn != 0 {
 		var v int32
 		if e.Down {
 			v = 1
@@ -172,36 +163,4 @@ func (u *uinput) mouse(e rdp.MouseEvent) {
 	if len(evs) > 0 {
 		u.emit(evs...)
 	}
-}
-
-// linuxKeyCode maps a PC/AT set 1 scancode (as sent by RDP clients) to
-// a Linux input key code. Linux key codes equal set 1 scancodes for the
-// basic keys; E0-prefixed keys need a table.
-func linuxKeyCode(sc uint8, extended bool) uint16 {
-	if !extended {
-		if sc >= 1 && sc <= 0x58 {
-			return uint16(sc)
-		}
-		return 0
-	}
-	return map[uint8]uint16{
-		0x1C: 96,  // KEY_KPENTER
-		0x1D: 97,  // KEY_RIGHTCTRL
-		0x35: 98,  // KEY_KPSLASH
-		0x37: 99,  // KEY_SYSRQ
-		0x38: 100, // KEY_RIGHTALT
-		0x47: 102, // KEY_HOME
-		0x48: 103, // KEY_UP
-		0x49: 104, // KEY_PAGEUP
-		0x4B: 105, // KEY_LEFT
-		0x4D: 106, // KEY_RIGHT
-		0x4F: 107, // KEY_END
-		0x50: 108, // KEY_DOWN
-		0x51: 109, // KEY_PAGEDOWN
-		0x52: 110, // KEY_INSERT
-		0x53: 111, // KEY_DELETE
-		0x5B: 125, // KEY_LEFTMETA
-		0x5C: 126, // KEY_RIGHTMETA
-		0x5D: 127, // KEY_COMPOSE
-	}[sc]
 }

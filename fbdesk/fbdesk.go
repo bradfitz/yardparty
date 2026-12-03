@@ -14,6 +14,7 @@ import (
 	"sync"
 	"unsafe"
 
+	"github.com/tailscale/winrdp/evdev"
 	"github.com/tailscale/winrdp/rdp"
 	"golang.org/x/sys/unix"
 )
@@ -188,7 +189,7 @@ func (d *Desktop) Key(e rdp.KeyEvent) {
 	if d.in == nil || e.IsUnicode {
 		return
 	}
-	if code := linuxKeyCode(e.Scancode, e.Extended); code != 0 {
+	if code := evdev.KeyCode(e.Scancode, e.Extended); code != 0 {
 		d.in.key(code, e.Down)
 	}
 }

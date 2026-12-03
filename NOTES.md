@@ -505,3 +505,33 @@ untested.
 * The portable server (with -synth) also runs on macOS; the Mac's own
   Windows App connected to it over localhost with GFX, audio and
   Display Control working.
+
+## Wayland (wldesk)
+
+* wldesk speaks the Wayland wire protocol directly (no libwayland, no
+  cgo): wlr-screencopy-unstable-v1 for capture into wl_shm buffers
+  (memfd, fds passed with SCM_RIGHTS), zwlr_virtual_pointer_v1 and
+  zwp_virtual_keyboard_v1 for input. Works with wlroots compositors
+  (sway, labwc, Wayfire, Hyprland; Raspberry Pi OS uses labwc). GNOME
+  and KDE need xdg-desktop-portal + PipeWire instead (not written).
+* copy_with_damage holds the copy until the output changes, so the
+  capture loop runs in its own goroutine and an idle desktop costs
+  nothing (0.6% CPU idle with a blinking terminal cursor). The first
+  copy is a plain copy (full frame); later damage is relative to this
+  client's previous copy, so per-connection fan-out (package fanout,
+  shared with macdesk) is needed.
+* The virtual keyboard needs an XKB keymap before any key; we embed a
+  US keymap (xkbcomp output of evdev+aliases(qwerty), pc+us+inet(evdev))
+  and send evdev codes, so RDP scancodes map by position as usual.
+* wlroots doesn't derive modifier state from a virtual keyboard's key
+  events: without an explicit modifiers request, Shift+1 types "1".
+  wldesk tracks depressed and locked XKB modifiers (Shift 0x1, Lock
+  0x2, Control 0x4, Mod1/Alt 0x8, Mod2/NumLock 0x10, Mod4/Super 0x40).
+* Testing without a GPU or display: run sway headless with
+  WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman
+  and a private XDG_RUNTIME_DIR; grim confirms screencopy works. With
+  the headless backend the cursor is software-rendered into the
+  output, so it shows up in captures.
+* Verified on sway 1.9 (wlroots 0.17) with FreeRDP: capture, damage
+  updates, typing with Shift and Ctrl shortcuts, clicks (focus
+  between tiled windows) and wheel scrolling.

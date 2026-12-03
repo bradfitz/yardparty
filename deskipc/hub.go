@@ -1,3 +1,6 @@
+// Copyright (c) Tailscale Inc & contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
 package deskipc
 
 import (
@@ -6,7 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/tailscale/winrdp/rdp"
+	"github.com/bradfitz/yardparty/rdp"
 )
 
 // A Hub holds the current Client (the connection to the current helper

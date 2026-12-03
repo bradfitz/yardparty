@@ -1,3 +1,6 @@
+// Copyright (c) Tailscale Inc & contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
 package rdp
 
 // This file implements the encoder side of the RDP 6.0 Bitmap Compressed

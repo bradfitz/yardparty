@@ -1,3 +1,6 @@
+// Copyright (c) Tailscale Inc & contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
 //go:build linux
 
 package fbdesk
@@ -7,8 +10,8 @@ import (
 	"os"
 	"unsafe"
 
-	"github.com/tailscale/winrdp/evdev"
-	"github.com/tailscale/winrdp/rdp"
+	"github.com/bradfitz/yardparty/evdev"
+	"github.com/bradfitz/yardparty/rdp"
 )
 
 // uinput ioctls (linux/uinput.h). The encodings are the same on amd64,
@@ -107,7 +110,7 @@ func newUinput(w, h int) (*uinput, error) {
 		try(ioctl(f.Fd(), uiAbsSetup, unsafe.Pointer(&a)))
 	}
 	setup := uinputSetup{BusType: busVirtual, Vendor: 0x1d6b, Product: 0x0104, Version: 1}
-	copy(setup.Name[:], "winrdp virtual input")
+	copy(setup.Name[:], "yardparty virtual input")
 	try(ioctl(f.Fd(), uiDevSetup, unsafe.Pointer(&setup)))
 	try(ioctl(f.Fd(), uiDevCreate, nil))
 	if len(errs) > 0 {

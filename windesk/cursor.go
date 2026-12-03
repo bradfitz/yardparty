@@ -1,3 +1,6 @@
+// Copyright (c) Tailscale Inc & contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
 //go:build windows
 
 package windesk
@@ -5,7 +8,7 @@ package windesk
 import (
 	"unsafe"
 
-	"github.com/tailscale/winrdp/rdp"
+	"github.com/bradfitz/yardparty/rdp"
 )
 
 var (

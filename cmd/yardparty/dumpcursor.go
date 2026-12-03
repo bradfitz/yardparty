@@ -1,3 +1,6 @@
+// Copyright (c) Tailscale Inc & contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
 package main
 
 import (
@@ -7,7 +10,7 @@ import (
 	"image/png"
 	"os"
 
-	"github.com/tailscale/winrdp/rdp"
+	"github.com/bradfitz/yardparty/rdp"
 )
 
 var dumpCursor = flag.String("dump-cursor", "", "if non-empty, write the current cursor shape to this PNG file and exit (debugging)")

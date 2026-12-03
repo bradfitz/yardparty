@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Copyright (c) Tailscale Inc & contributors
+# SPDX-License-Identifier: BSD-3-Clause
+
 # tunnel.sh forwards local port 3391 to 127.0.0.1:3391 on the Windows test
 # host over SSH-over-tailcat.
 set -euo pipefail

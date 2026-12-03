@@ -1,3 +1,6 @@
+// Copyright (c) Tailscale Inc & contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
 //go:build windows
 
 // Package windesk implements rdp.Desktop for the interactive Windows
@@ -10,7 +13,7 @@ import (
 	"sync"
 	"unsafe"
 
-	"github.com/tailscale/winrdp/rdp"
+	"github.com/bradfitz/yardparty/rdp"
 	"golang.org/x/sys/windows"
 )
 

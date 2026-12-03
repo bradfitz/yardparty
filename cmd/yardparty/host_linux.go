@@ -1,3 +1,6 @@
+// Copyright (c) Tailscale Inc & contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
 package main
 
 import (
@@ -6,10 +9,10 @@ import (
 	"os"
 	"strings"
 
-	"github.com/tailscale/winrdp/fbdesk"
-	"github.com/tailscale/winrdp/gnomedesk"
-	"github.com/tailscale/winrdp/rdp"
-	"github.com/tailscale/winrdp/wldesk"
+	"github.com/bradfitz/yardparty/fbdesk"
+	"github.com/bradfitz/yardparty/gnomedesk"
+	"github.com/bradfitz/yardparty/rdp"
+	"github.com/bradfitz/yardparty/wldesk"
 )
 
 var (

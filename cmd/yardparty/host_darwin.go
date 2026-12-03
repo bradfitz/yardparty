@@ -1,3 +1,6 @@
+// Copyright (c) Tailscale Inc & contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
 //go:build darwin && cgo
 
 package main
@@ -6,8 +9,8 @@ import (
 	"errors"
 	"log"
 
-	"github.com/tailscale/winrdp/macdesk"
-	"github.com/tailscale/winrdp/rdp"
+	"github.com/bradfitz/yardparty/macdesk"
+	"github.com/bradfitz/yardparty/rdp"
 )
 
 func newPlatformDesktop() (rdp.Desktop, error) {

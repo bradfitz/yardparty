@@ -1,3 +1,6 @@
+// Copyright (c) Tailscale Inc & contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
 //go:build linux
 
 package gnomedesk
@@ -5,8 +8,8 @@ package gnomedesk
 import (
 	"image"
 
-	"github.com/tailscale/winrdp/pipewire"
-	"github.com/tailscale/winrdp/rdp"
+	"github.com/bradfitz/yardparty/pipewire"
+	"github.com/bradfitz/yardparty/rdp"
 )
 
 // capture receives the screencast's frames over PipeWire.

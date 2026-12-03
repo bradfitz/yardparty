@@ -1,3 +1,6 @@
+// Copyright (c) Tailscale Inc & contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
 //go:build linux
 
 package pipewire
@@ -213,7 +216,7 @@ func (s *Stream) setup() error {
 		return err
 	}
 	if err := c.send(clientID, clientUpdateProp, nil, func(w *builder) {
-		dict(w, "application.name", "winrdp")
+		dict(w, "application.name", "yardparty")
 	}); err != nil {
 		return err
 	}
@@ -222,8 +225,8 @@ func (s *Stream) setup() error {
 		w.str("PipeWire:Interface:ClientNode")
 		w.int(nodeVersion)
 		dict(w,
-			"node.name", "winrdp",
-			"media.name", "winrdp",
+			"node.name", "yardparty",
+			"media.name", "yardparty",
 			"media.type", "Video",
 			"media.category", "Capture",
 			"media.role", "Screen",

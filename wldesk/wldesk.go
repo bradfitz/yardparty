@@ -1,3 +1,6 @@
+// Copyright (c) Tailscale Inc & contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
 //go:build linux
 
 // Package wldesk implements rdp.Desktop for Wayland compositors that
@@ -19,9 +22,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/tailscale/winrdp/evdev"
-	"github.com/tailscale/winrdp/fanout"
-	"github.com/tailscale/winrdp/rdp"
+	"github.com/bradfitz/yardparty/evdev"
+	"github.com/bradfitz/yardparty/fanout"
+	"github.com/bradfitz/yardparty/rdp"
 	"golang.org/x/sys/unix"
 )
 

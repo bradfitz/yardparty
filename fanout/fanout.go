@@ -1,3 +1,6 @@
+// Copyright (c) Tailscale Inc & contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
 // Package fanout shares one captured screen among several RDP
 // connections. Capture APIs that report damage relative to their
 // previous capture (ScreenCaptureKit, Wayland screencopy) can't serve
@@ -9,7 +12,7 @@ import (
 	"image"
 	"sync"
 
-	"github.com/tailscale/winrdp/rdp"
+	"github.com/bradfitz/yardparty/rdp"
 )
 
 // maxDirty is the number of accumulated dirty regions beyond which a

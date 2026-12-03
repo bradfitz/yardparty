@@ -1,3 +1,6 @@
+// Copyright (c) Tailscale Inc & contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
 //go:build windows
 
 package windesk
@@ -9,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/tailscale/winrdp/rdp"
+	"github.com/bradfitz/yardparty/rdp"
 )
 
 // dxgiCapturer runs Desktop Duplication on its own OS thread. The thread

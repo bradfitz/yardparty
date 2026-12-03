@@ -1,4 +1,4 @@
-module github.com/tailscale/winrdp
+module github.com/bradfitz/yardparty
 
 go 1.27.4
 

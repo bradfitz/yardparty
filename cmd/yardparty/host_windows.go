@@ -1,3 +1,6 @@
+// Copyright (c) Tailscale Inc & contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
 package main
 
 import (
@@ -8,19 +11,19 @@ import (
 	"os"
 	"strings"
 
-	"github.com/tailscale/winrdp/deskipc"
-	"github.com/tailscale/winrdp/rdp"
-	"github.com/tailscale/winrdp/windesk"
-	"github.com/tailscale/winrdp/winsvc"
+	"github.com/bradfitz/yardparty/deskipc"
+	"github.com/bradfitz/yardparty/rdp"
+	"github.com/bradfitz/yardparty/windesk"
+	"github.com/bradfitz/yardparty/winsvc"
 )
 
 // runSubcommand handles the service-related subcommands. It reports
 // whether args named one.
 //
-//	winrdp install [-grant-control=USER] [server flags...]
-//	winrdp uninstall
-//	winrdp service [server flags...]   (run by the service manager)
-//	winrdp helper -ipc R,W -logfile F  (run by the service)
+//	yardparty install [-grant-control=USER] [server flags...]
+//	yardparty uninstall
+//	yardparty service [server flags...]   (run by the service manager)
+//	yardparty helper -ipc R,W -logfile F  (run by the service)
 func runSubcommand(args []string) bool {
 	if len(args) == 0 {
 		return false

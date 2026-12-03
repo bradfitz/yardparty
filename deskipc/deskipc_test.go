@@ -1,3 +1,6 @@
+// Copyright (c) Tailscale Inc & contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
 package deskipc
 
 import (
@@ -6,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tailscale/winrdp/rdp"
-	"github.com/tailscale/winrdp/synth"
+	"github.com/bradfitz/yardparty/rdp"
+	"github.com/bradfitz/yardparty/synth"
 )
 
 func TestRoundTrip(t *testing.T) {

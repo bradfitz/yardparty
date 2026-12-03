@@ -1,3 +1,6 @@
+// Copyright (c) Tailscale Inc & contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
 //go:build linux
 
 // Package fbdesk implements rdp.Desktop for a Linux framebuffer device
@@ -14,8 +17,8 @@ import (
 	"sync"
 	"unsafe"
 
-	"github.com/tailscale/winrdp/evdev"
-	"github.com/tailscale/winrdp/rdp"
+	"github.com/bradfitz/yardparty/evdev"
+	"github.com/bradfitz/yardparty/rdp"
 	"golang.org/x/sys/unix"
 )
 

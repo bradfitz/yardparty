@@ -1,3 +1,6 @@
+// Copyright (c) Tailscale Inc & contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
 //go:build linux
 
 // Package gnomedesk implements rdp.Desktop for GNOME (Mutter) sessions,
@@ -15,10 +18,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/bradfitz/yardparty/evdev"
+	"github.com/bradfitz/yardparty/fanout"
+	"github.com/bradfitz/yardparty/rdp"
 	"github.com/godbus/dbus/v5"
-	"github.com/tailscale/winrdp/evdev"
-	"github.com/tailscale/winrdp/fanout"
-	"github.com/tailscale/winrdp/rdp"
 )
 
 const (

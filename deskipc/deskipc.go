@@ -1,7 +1,10 @@
+// Copyright (c) Tailscale Inc & contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
 // Package deskipc lets one process use an rdp.Desktop that lives in
 // another process.
 //
-// The winrdp service runs in session 0 and owns the network connections
+// The yardparty service runs in session 0 and owns the network connections
 // and RDP protocol state, while a helper process in the console session
 // does the actual screen capture and input injection. The helper calls
 // Serve with its desktop over a pipe to the service, and the service
@@ -25,7 +28,7 @@ import (
 	"io"
 	"sync"
 
-	"github.com/tailscale/winrdp/rdp"
+	"github.com/bradfitz/yardparty/rdp"
 )
 
 // Request types.

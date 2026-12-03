@@ -1,3 +1,6 @@
+// Copyright (c) Tailscale Inc & contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
 // C interface to the Objective-C side of macdesk.
 
 #include <stdint.h>

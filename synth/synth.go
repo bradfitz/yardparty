@@ -1,3 +1,6 @@
+// Copyright (c) Tailscale Inc & contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
 // Package synth provides a synthetic rdp.Desktop for testing without a real
 // screen: a gradient background with a square that moves to wherever the
 // user clicks, a cursor-tracking crosshair, and a bar per key event.
@@ -12,7 +15,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/tailscale/winrdp/rdp"
+	"github.com/bradfitz/yardparty/rdp"
 )
 
 // Desktop is a synthetic rdp.Desktop.

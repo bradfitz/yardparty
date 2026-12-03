@@ -1,11 +1,14 @@
+// Copyright (c) Tailscale Inc & contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
 //go:build windows
 
-// Package winsvc runs winrdp as a Windows service.
+// Package winsvc runs yardparty as a Windows service.
 //
 // The service runs as LocalSystem in session 0. It owns the network
 // listener and all RDP protocol state, but session 0 has no access to
 // the interactive console's display, so it starts a helper process
-// ("winrdp helper") in the active console session, still running as
+// ("yardparty helper") in the active console session, still running as
 // SYSTEM so that it can capture and control the secure (Winlogon)
 // desktop: the lock screen, UAC prompts and the logon screen. The
 // service talks to the helper over a pair of inherited anonymous pipes
@@ -25,18 +28,18 @@ import (
 	"time"
 	"unsafe"
 
-	"github.com/tailscale/winrdp/deskipc"
+	"github.com/bradfitz/yardparty/deskipc"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
 	"golang.org/x/sys/windows/svc/mgr"
 )
 
 // Name is the Windows service name.
-const Name = "winrdp"
+const Name = "yardparty"
 
 // StateDir is where the service keeps logs and state.
 func StateDir() string {
-	return filepath.Join(os.Getenv("ProgramData"), "winrdp")
+	return filepath.Join(os.Getenv("ProgramData"), "yardparty")
 }
 
 // IsService reports whether the process is running as a Windows service.
@@ -314,7 +317,7 @@ func Install(helperArgs []string, controlUser string) error {
 		return fmt.Errorf("service %q already exists; uninstall it first", Name)
 	}
 	s, err := m.CreateService(Name, exe, mgr.Config{
-		DisplayName: "winrdp remote desktop server",
+		DisplayName: "yardparty remote desktop server",
 		Description: "Shares the console desktop over RDP.",
 		StartType:   mgr.StartAutomatic,
 	}, append([]string{"service"}, helperArgs...)...)

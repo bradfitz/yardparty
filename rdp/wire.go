@@ -1,3 +1,6 @@
+// Copyright (c) Tailscale Inc & contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
 // Package rdp implements a minimal RDP server suitable for sharing (shadowing)
 // an existing desktop with remote clients such as mstsc.exe, FreeRDP and
 // Microsoft's "Windows App".

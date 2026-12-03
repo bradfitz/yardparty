@@ -1,4 +1,4 @@
-# winrdp notes
+# yardparty notes
 
 Things learned while building a pure Go RDP server: protocol quirks,
 client behavior and bugs, and Windows API details. Newest findings are
@@ -447,9 +447,9 @@ untested.
 ## Platform backends
 
 * The protocol (rdp), the helper protocol (deskipc) and the synthetic
-  desktop are portable Go. Each OS supplies, in cmd/winrdp/host_$GOOS.go:
+  desktop are portable Go. Each OS supplies, in cmd/yardparty/host_$GOOS.go:
   newPlatformDesktop, authenticate, nlaAuthenticator and runSubcommand
-  (see cmd/winrdp/host.go).
+  (see cmd/yardparty/host.go).
 * Windows: windesk (DXGI/GDI capture, SendInput, WASAPI, clipboard,
   display modes) plus winsvc (service, SYSTEM helper) and SSPI NLA.
 * Linux: fbdesk shares a framebuffer device (/dev/fb0, mmapped; any

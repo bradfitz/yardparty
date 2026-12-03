@@ -1,8 +1,11 @@
+// Copyright (c) Tailscale Inc & contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
 // Package evdev holds Linux input event codes (linux/input-event-codes.h)
 // and their mapping from RDP input, shared by the Linux backends.
 package evdev
 
-import "github.com/tailscale/winrdp/rdp"
+import "github.com/bradfitz/yardparty/rdp"
 
 // Mouse button codes.
 const (

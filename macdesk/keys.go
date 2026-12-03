@@ -1,3 +1,6 @@
+// Copyright (c) Tailscale Inc & contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
 package macdesk
 
 // macKeyCode maps a PC/AT set 1 scancode (as sent by RDP clients) to a

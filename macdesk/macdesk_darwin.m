@@ -1,3 +1,6 @@
+// Copyright (c) Tailscale Inc & contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
 //go:build darwin && cgo
 
 // Objective-C side of macdesk: ScreenCaptureKit capture, CGEvent input

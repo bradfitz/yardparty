@@ -1,4 +1,7 @@
-// The winrdp command is an RDP server that shares the current desktop.
+// Copyright (c) Tailscale Inc & contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
+// The yardparty command is an RDP server that shares the current desktop.
 package main
 
 import (
@@ -21,8 +24,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/tailscale/winrdp/rdp"
-	"github.com/tailscale/winrdp/synth"
+	"github.com/bradfitz/yardparty/rdp"
+	"github.com/bradfitz/yardparty/synth"
 	"tailscale.com/client/local"
 )
 
@@ -160,14 +163,14 @@ func serve(newDesktop func() (rdp.Desktop, error)) error {
 		if ap, ok := ln.Addr().(*net.TCPAddr); !ok || !ap.IP.IsLoopback() {
 			return fmt.Errorf("--dev-listen address %v is not loopback", ln.Addr())
 		}
-		log.Printf("winrdp serving WITHOUT AUTH on %v", ln.Addr())
+		log.Printf("yardparty serving WITHOUT AUTH on %v", ln.Addr())
 		go func() { errc <- newServer(false).Serve(ln) }()
 	}
 	ln, err := net.Listen("tcp", *listen)
 	if err != nil {
 		return err
 	}
-	log.Printf("winrdp listening on %v", ln.Addr())
+	log.Printf("yardparty listening on %v", ln.Addr())
 	go func() { errc <- newServer(!*noAuth).Serve(ln) }()
 	return <-errc
 }
@@ -211,7 +214,7 @@ func loadOrCreateCert() (tls.Certificate, error) {
 	if err != nil {
 		return tls.Certificate{}, err
 	}
-	dir = filepath.Join(dir, "winrdp")
+	dir = filepath.Join(dir, "yardparty")
 	certFile := filepath.Join(dir, "cert.pem")
 	keyFile := filepath.Join(dir, "key.pem")
 	if c, err := tls.LoadX509KeyPair(certFile, keyFile); err == nil {

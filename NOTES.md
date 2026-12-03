@@ -184,7 +184,18 @@ is still untested.
 
 ## Windows notes
 
-* While the workstation is locked, the lock screen runs on the secure
+* Running as the service's SYSTEM helper in the console session, the
+  desktop thread follows the input desktop to Winlogon: the lock and
+  logon screens are captured, and clicks reach them (verified on the
+  test host with the console at the logon screen while the user's own
+  session was attached to Microsoft RDP).
+* The helper is started with a duplicated SYSTEM token whose
+  TokenSessionId is set to the console session (CreateProcessAsUser,
+  lpDesktop `winsta0\default`), inside a kill-on-close job object.
+* When a user's session is attached to Microsoft RDP (Pro), the console
+  gets a different, empty session (it was session 4 on the test host)
+  showing the logon screen.
+* Before the service existed, while the workstation was locked, the lock screen ran on the secure
   (Winlogon) desktop, which a process running as the user can't
   capture or send input to, and clients see a black screen with just
   a cursor. Unlocking at the keyboard fixes it. Supporting the lock

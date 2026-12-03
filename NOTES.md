@@ -70,6 +70,25 @@ computed value.
   password (it expects the server to show a logon screen), so TLS-only
   mode can't authenticate mstsc users. That's a reason to implement NLA.
 
+### NLA (CredSSP)
+
+* We select PROTOCOL_HYBRID (not HYBRID_EX, which would also need the
+  Early User Authorization Result PDU) when the client offers it.
+* The security package is SSPI "Negotiate" on Windows (AcceptSecurityContext
+  etc. via secur32.dll syscalls, no cgo). The client's final
+  authentication token arrives in the same TSRequest as pubKeyAuth (and
+  clientNonce for CredSSP v5+), and Negotiate may return a final
+  output token (SPNEGO mechListMIC) that has to go back with our
+  pubKeyAuth reply.
+* Sealed CredSSP messages are signature followed by ciphertext.
+  DecryptMessage with a SECBUFFER_STREAM + SECBUFFER_DATA pair handles
+  this without knowing the trailer size.
+* On bad credentials, sending TSRequest.errorCode = STATUS_LOGON_FAILURE
+  (0xC000006D, as a negative 32-bit INTEGER) makes FreeRDP report
+  ERRCONNECT_LOGON_FAILURE instead of a generic error.
+* Our TLS certificate is ECDSA P-256. CredSSP's public key binding uses
+  the certificate's subjectPublicKey BIT STRING contents.
+
 ### MCS
 
 * Channel IDs: I/O channel 1003, virtual channels 1004 and up. The user

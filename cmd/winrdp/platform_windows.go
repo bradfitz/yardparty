@@ -10,5 +10,10 @@ func newPlatformDesktop() (rdp.Desktop, error) {
 }
 
 func authenticate(ci *rdp.ConnInfo) error {
-	return windesk.Authenticate(ci.Domain, ci.User, ci.Password)
+	if ci.NLA != nil {
+		return windesk.AuthorizeNLA(ci.NLA, allowedUsers())
+	}
+	return windesk.Authenticate(ci.Domain, ci.User, ci.Password, allowedUsers())
 }
+
+func nlaAuthenticator() rdp.Authenticator { return windesk.SSPI{} }

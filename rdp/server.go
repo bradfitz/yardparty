@@ -20,6 +20,11 @@ type Server struct {
 	// must contain a certificate.
 	TLSConfig *tls.Config
 
+	// NLA, if non-nil, enables Network Level Authentication (CredSSP)
+	// for clients that support it. Clients that don't fall back to
+	// TLS-only security, with credentials in the Client Info PDU.
+	NLA Authenticator
+
 	// NewSession authenticates a client and returns the desktop it
 	// should see. Returning an error rejects the connection.
 	NewSession func(*ConnInfo) (Desktop, error)
@@ -85,6 +90,7 @@ type conn struct {
 	shareID uint32
 	sp      sessionParams
 	desk    Desktop
+	nla     *nlaResult // non-nil if the client authenticated with NLA
 
 	multifragMax uint32 // client's fast-path reassembly limit
 
@@ -144,6 +150,9 @@ func (s *Server) ServeConn(nc net.Conn) error {
 	if c.desk != nil {
 		c.desk.Close()
 	}
+	if c.nla != nil {
+		c.nla.ctx.Close()
+	}
 	return err
 }
 
@@ -161,13 +170,23 @@ func (c *conn) serve() error {
 		return err
 	}
 	c.vlogf("connection request: cookie=%q protocols=%#x", cr.cookie, cr.protocols)
-	if !cr.hasNegReq || cr.protocols&protocolSSL == 0 {
-		// TODO(bradfitz): support CredSSP-only clients.
-		code := uint32(negFailSSLRequired)
-		nc.Write(connectionFailure(code))
-		return fmt.Errorf("client does not support TLS security (requested %#x)", cr.protocols)
+	var selected uint32
+	switch {
+	case !cr.hasNegReq:
+	case c.s.NLA != nil && cr.protocols&protocolHybrid != 0:
+		selected = protocolHybrid
+	case cr.protocols&protocolSSL != 0:
+		selected = protocolSSL
 	}
-	if _, err := nc.Write(connectionConfirm(protocolSSL)); err != nil {
+	if selected == 0 {
+		code := uint32(negFailSSLRequired)
+		if cr.protocols&protocolHybrid != 0 {
+			code = negFailSSLNotAllowed
+		}
+		nc.Write(connectionFailure(code))
+		return fmt.Errorf("no supported security protocol (client requested %#x)", cr.protocols)
+	}
+	if _, err := nc.Write(connectionConfirm(selected)); err != nil {
 		return err
 	}
 	c.tc = tls.Server(nc, c.s.TLSConfig)
@@ -175,6 +194,17 @@ func (c *conn) serve() error {
 		return fmt.Errorf("TLS handshake: %w", err)
 	}
 	c.br = bufio.NewReaderSize(c.tc, 64<<10)
+	if selected == protocolHybrid {
+		pub, err := subjectPublicKey(c.s.TLSConfig.Certificates[0].Certificate[0])
+		if err != nil {
+			return err
+		}
+		c.nla, err = credSSP(c.br, c.tc, c.s.NLA, pub, c.vlogf)
+		if err != nil {
+			return err
+		}
+		c.vlogf("NLA complete: domain=%q user=%q", c.nla.domain, c.nla.user)
+	}
 
 	// MCS Connect Initial with GCC client data.
 	p, err = readTPKT(c.br)
@@ -231,7 +261,7 @@ func (c *conn) serve() error {
 	}
 	c.vlogf("client info: domain=%q user=%q haspass=%v flags=%#x", info.domain, info.user, info.password != "", info.flags)
 
-	desk, err := c.s.NewSession(&ConnInfo{
+	ci := &ConnInfo{
 		RemoteAddr: nc.RemoteAddr(),
 		ClientName: cd.clientName,
 		Domain:     info.domain,
@@ -239,7 +269,12 @@ func (c *conn) serve() error {
 		Password:   info.password,
 		Width:      cd.width,
 		Height:     cd.height,
-	})
+	}
+	if c.nla != nil {
+		ci.NLA = c.nla.ctx
+		ci.Domain, ci.User, ci.Password = c.nla.domain, c.nla.user, c.nla.password
+	}
+	desk, err := c.s.NewSession(ci)
 	if err != nil {
 		c.write(x224Data(disconnectProviderUltimatum()))
 		return fmt.Errorf("session rejected for user %q: %w", info.user, err)

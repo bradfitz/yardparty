@@ -15,6 +15,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/tailscale/winrdp/rdp"
@@ -22,13 +23,15 @@ import (
 )
 
 var (
-	listen    = flag.String("listen", ":3390", "address to listen on")
-	useSynth  = flag.Bool("synth", false, "serve a synthetic test desktop instead of the real screen")
-	verbose   = flag.Bool("v", false, "verbose protocol logging")
-	noAuth    = flag.Bool("insecure-no-auth", false, "accept any credentials (testing only)")
-	devListen = flag.String("dev-listen", "", "if non-empty, a loopback address on which to also serve without authentication (testing only)")
-	logFile   = flag.String("logfile", "", "if non-empty, append logs to this file")
-	expFlag   = flag.String("exp", "", "comma-separated debugging experiments")
+	listen     = flag.String("listen", ":3390", "address to listen on")
+	useSynth   = flag.Bool("synth", false, "serve a synthetic test desktop instead of the real screen")
+	verbose    = flag.Bool("v", false, "verbose protocol logging")
+	noAuth     = flag.Bool("insecure-no-auth", false, "accept any credentials (testing only)")
+	devListen  = flag.String("dev-listen", "", "if non-empty, a loopback address on which to also serve without authentication (testing only)")
+	logFile    = flag.String("logfile", "", "if non-empty, append logs to this file")
+	allowUsers = flag.String("allow-users", "", "comma-separated Windows accounts (user or DOMAIN\\user), besides the desktop's owner, that may connect")
+	noNLA      = flag.Bool("no-nla", false, "disable Network Level Authentication (CredSSP)")
+	expFlag    = flag.String("exp", "", "comma-separated debugging experiments")
 )
 
 func main() {
@@ -68,7 +71,12 @@ func main() {
 		log.Fatal(err)
 	}
 	newServer := func(requireAuth bool) *rdp.Server {
+		var nla rdp.Authenticator
+		if requireAuth && !*noNLA {
+			nla = nlaAuthenticator()
+		}
 		return &rdp.Server{
+			NLA:        nla,
 			TLSConfig:  &tls.Config{Certificates: []tls.Certificate{cert}},
 			Verbose:    *verbose,
 			Experiment: *expFlag,
@@ -102,6 +110,16 @@ func main() {
 	}
 	log.Printf("winrdp listening on %v", ln.Addr())
 	log.Fatal(newServer(!*noAuth).Serve(ln))
+}
+
+func allowedUsers() []string {
+	var out []string
+	for _, u := range strings.Split(*allowUsers, ",") {
+		if u = strings.TrimSpace(u); u != "" {
+			out = append(out, u)
+		}
+	}
+	return out
 }
 
 // loadOrCreateCert returns the server's TLS certificate, creating and

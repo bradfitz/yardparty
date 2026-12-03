@@ -88,6 +88,11 @@ type ConnInfo struct {
 	Password   string
 	Width      int // client's requested desktop size
 	Height     int
+
+	// NLA is the completed security context if the client authenticated
+	// with Network Level Authentication, else nil. The credentials
+	// above then came from CredSSP and were already verified by NLA.
+	NLA SecurityContext
 }
 
 // inputSink is the internal adapter from parsed input to a Desktop.

@@ -15,3 +15,5 @@ func newPlatformDesktop() (rdp.Desktop, error) {
 func authenticate(ci *rdp.ConnInfo) error {
 	return errors.New("authentication is only supported on Windows; use --insecure-no-auth")
 }
+
+func nlaAuthenticator() rdp.Authenticator { return nil }

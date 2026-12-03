@@ -98,8 +98,8 @@ func authorizeToken(tok windows.Token, allowed []string) error {
 
 // desktopOwner returns the SID of the user whose desktop is being
 // shared: the user running this process, or, if this process runs as
-// SYSTEM (as the service's helper), the user logged in to this process's
-// session. It returns nil if nobody is logged in.
+// SYSTEM (as the service), the user logged in to the console session.
+// It returns nil if nobody is logged in.
 func desktopOwner() (*windows.SID, error) {
 	me, err := windows.GetCurrentProcessToken().GetTokenUser()
 	if err != nil {
@@ -108,10 +108,7 @@ func desktopOwner() (*windows.SID, error) {
 	if !me.User.Sid.IsWellKnown(windows.WinLocalSystemSid) {
 		return me.User.Sid, nil
 	}
-	var session uint32
-	if err := windows.ProcessIdToSessionId(windows.GetCurrentProcessId(), &session); err != nil {
-		return nil, err
-	}
+	session := windows.WTSGetActiveConsoleSessionId()
 	var ut windows.Token
 	if err := windows.WTSQueryUserToken(session, &ut); err != nil {
 		return nil, nil // no user logged in to this session

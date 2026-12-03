@@ -83,9 +83,10 @@ computed value.
 ### NLA (CredSSP)
 
 **Status:** a successful NLA logon (CredSSP v6) is verified with the
-macOS Windows App. The failure path is verified with FreeRDP (wrong
-password gives ERRCONNECT_LOGON_FAILURE). A successful mstsc NLA logon
-is still untested.
+macOS Windows App and with FreeRDP (using the local test account
+`rdptest`). The failure path is verified with FreeRDP (wrong password
+gives ERRCONNECT_LOGON_FAILURE). A successful mstsc NLA logon is still
+untested.
 
 * We select PROTOCOL_HYBRID (not HYBRID_EX, which would also need the
   Early User Authorization Result PDU) when the client offers it.
@@ -192,6 +193,19 @@ is still untested.
 * The helper is started with a duplicated SYSTEM token whose
   TokenSessionId is set to the console session (CreateProcessAsUser,
   lpDesktop `winsta0\default`), inside a kill-on-close job object.
+* The service owns the listener and all RDP state; the helper is only a
+  capture/input agent (package deskipc over inherited anonymous pipes),
+  so a helper restart on a console session change doesn't drop RDP
+  connections: the service's proxy desktop serves the last frame until
+  the new helper connects, then pulls a full frame from it.
+* UAC works through the service: an elevation prompt raised by a
+  process in the user's session appears on the secure desktop, is
+  captured, and a remote click on Yes goes through, all within one RDP
+  connection.
+* An authorized-but-not-allowed user (valid NLA, not the console owner
+  or in -allow-users) is disconnected right after Client Info; the
+  client shows a generic error. TODO: send a Set Error Info PDU first
+  so the client can show a meaningful message.
 * When a user's session is attached to Microsoft RDP (Pro), the console
   gets a different, empty session (it was session 4 on the test host)
   showing the logon screen.

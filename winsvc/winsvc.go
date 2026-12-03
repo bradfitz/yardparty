@@ -2,13 +2,17 @@
 
 // Package winsvc runs winrdp as a Windows service.
 //
-// The service runs as LocalSystem in session 0, which has no access to
-// the interactive console's display. It therefore starts a helper
-// process (winrdp itself, with the configured server flags) in the
-// active console session, still running as SYSTEM so that it can capture
-// and control the secure (Winlogon) desktop: the lock screen, UAC
-// prompts and the logon screen. When the console session changes (log
-// off, user switch) or the helper exits, the service starts a new helper.
+// The service runs as LocalSystem in session 0. It owns the network
+// listener and all RDP protocol state, but session 0 has no access to
+// the interactive console's display, so it starts a helper process
+// ("winrdp helper") in the active console session, still running as
+// SYSTEM so that it can capture and control the secure (Winlogon)
+// desktop: the lock screen, UAC prompts and the logon screen. The
+// service talks to the helper over a pair of inherited anonymous pipes
+// using package deskipc. When the console session changes (log on, log
+// off, unlock after a logon-screen session, user switch) or the helper
+// exits, the service starts a new helper and RDP connections carry on
+// with it.
 package winsvc
 
 import (
@@ -21,6 +25,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/tailscale/winrdp/deskipc"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
 	"golang.org/x/sys/windows/svc/mgr"
@@ -40,32 +45,36 @@ func IsService() bool {
 	return ok
 }
 
-// Run runs the service. helperArgs are the winrdp server flags passed to
-// each helper process.
-func Run(helperArgs []string) error {
+// Run runs the service. serve runs the RDP server, getting desktops from
+// hub; it should return only on a fatal error.
+func Run(serve func(hub *deskipc.Hub) error) error {
 	if err := os.MkdirAll(StateDir(), 0o755); err != nil {
 		return err
 	}
 	f, err := os.OpenFile(filepath.Join(StateDir(), "service.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err == nil {
 		log.SetOutput(f)
+		os.Stderr = f
 	}
-	log.Printf("service starting; helper args %q", helperArgs)
-	return svc.Run(Name, &handler{helperArgs: helperArgs})
+	log.Printf("service starting")
+	return svc.Run(Name, &handler{serve: serve})
 }
 
 type handler struct {
-	helperArgs []string
+	serve func(*deskipc.Hub) error
 }
 
 func (h *handler) Execute(args []string, reqs <-chan svc.ChangeRequest, status chan<- svc.Status) (bool, uint32) {
 	status <- svc.Status{State: svc.StartPending}
-	sup, err := newSupervisor(h.helperArgs)
+	hub := deskipc.NewHub()
+	sup, err := newSupervisor(hub)
 	if err != nil {
 		log.Printf("supervisor: %v", err)
 		return true, 1
 	}
 	defer sup.close()
+	serveErr := make(chan error, 1)
+	go func() { serveErr <- h.serve(hub) }()
 	status <- svc.Status{State: svc.Running, Accepts: svc.AcceptStop | svc.AcceptShutdown | svc.AcceptSessionChange}
 
 	tick := time.NewTicker(2 * time.Second)
@@ -87,6 +96,9 @@ func (h *handler) Execute(args []string, reqs <-chan svc.ChangeRequest, status c
 			}
 		case <-tick.C:
 			sup.reconcile()
+		case err := <-serveErr:
+			log.Printf("server failed: %v", err)
+			return true, 2
 		}
 	}
 }
@@ -94,17 +106,18 @@ func (h *handler) Execute(args []string, reqs <-chan svc.ChangeRequest, status c
 // supervisor keeps one helper process running in the active console
 // session.
 type supervisor struct {
-	exe        string
-	helperArgs []string
-	job        windows.Handle
+	exe string
+	hub *deskipc.Hub
+	job windows.Handle
 
-	proc       windows.Handle // current helper, or 0
-	session    uint32         // session the helper runs in
+	proc       windows.Handle  // current helper, or 0
+	client     *deskipc.Client // connection to the current helper
+	session    uint32          // session the helper runs in
 	lastStart  time.Time
 	failStreak int
 }
 
-func newSupervisor(helperArgs []string) (*supervisor, error) {
+func newSupervisor(hub *deskipc.Hub) (*supervisor, error) {
 	exe, err := os.Executable()
 	if err != nil {
 		return nil, err
@@ -123,7 +136,7 @@ func newSupervisor(helperArgs []string) (*supervisor, error) {
 		uintptr(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info))); err != nil {
 		return nil, fmt.Errorf("SetInformationJobObject: %w", err)
 	}
-	return &supervisor{exe: exe, helperArgs: helperArgs, job: job}, nil
+	return &supervisor{exe: exe, hub: hub, job: job}, nil
 }
 
 func (s *supervisor) close() {
@@ -137,12 +150,11 @@ func (s *supervisor) reconcile() {
 	console := windows.WTSGetActiveConsoleSessionId()
 	if s.proc != 0 {
 		exited := false
-		if ev, _ := windows.WaitForSingleObject(s.proc, 0); ev == windows.WAIT_OBJECT_0 {
+		if ev, _ := windows.WaitForSingleObject(s.proc, 0); ev == windows.WAIT_OBJECT_0 || s.client.Broken() {
 			var code uint32
 			windows.GetExitCodeProcess(s.proc, &code)
-			log.Printf("helper in session %d exited with code %d", s.session, code)
-			windows.CloseHandle(s.proc)
-			s.proc = 0
+			log.Printf("helper in session %d exited (code %d) or its pipe broke", s.session, code)
+			s.stopHelper()
 			exited = true
 			if time.Since(s.lastStart) < 10*time.Second {
 				s.failStreak++
@@ -172,6 +184,11 @@ func (s *supervisor) reconcile() {
 }
 
 func (s *supervisor) stopHelper() {
+	if s.client != nil {
+		s.hub.Set(nil)
+		s.client.Close()
+		s.client = nil
+	}
 	if s.proc == 0 {
 		return
 	}
@@ -179,6 +196,34 @@ func (s *supervisor) stopHelper() {
 	windows.WaitForSingleObject(s.proc, 5000)
 	windows.CloseHandle(s.proc)
 	s.proc = 0
+}
+
+// pipePair is the service's ends of the two pipes to a helper.
+type pipePair struct {
+	r, w *os.File
+}
+
+func (p pipePair) Read(b []byte) (int, error)  { return p.r.Read(b) }
+func (p pipePair) Write(b []byte) (int, error) { return p.w.Write(b) }
+func (p pipePair) Close() error {
+	p.r.Close()
+	return p.w.Close()
+}
+
+// makePipe creates an anonymous pipe in which only the end the helper
+// uses (the read end if childReads) is inheritable.
+func makePipe(childReads bool) (parent, child windows.Handle, err error) {
+	var r, w windows.Handle
+	sa := &windows.SecurityAttributes{Length: uint32(unsafe.Sizeof(windows.SecurityAttributes{})), InheritHandle: 1}
+	if err := windows.CreatePipe(&r, &w, sa, 1<<20); err != nil {
+		return 0, 0, err
+	}
+	parent, child = w, r
+	if !childReads {
+		parent, child = r, w
+	}
+	windows.SetHandleInformation(parent, windows.HANDLE_FLAG_INHERIT, 0)
+	return parent, child, nil
 }
 
 // startHelper starts the helper in session as SYSTEM.
@@ -199,7 +244,28 @@ func (s *supervisor) startHelper(session uint32) error {
 		return fmt.Errorf("SetTokenInformation(TokenSessionId): %w", err)
 	}
 
-	args := append([]string{"-logfile", filepath.Join(StateDir(), "helper.log")}, s.helperArgs...)
+	toChildParent, toChildChild, err := makePipe(true)
+	if err != nil {
+		return fmt.Errorf("CreatePipe: %w", err)
+	}
+	fromChildParent, fromChildChild, err := makePipe(false)
+	if err != nil {
+		windows.CloseHandle(toChildParent)
+		windows.CloseHandle(toChildChild)
+		return fmt.Errorf("CreatePipe: %w", err)
+	}
+	// The child's ends are needed only until it has inherited them.
+	defer windows.CloseHandle(toChildChild)
+	defer windows.CloseHandle(fromChildChild)
+	pipes := pipePair{
+		r: os.NewFile(uintptr(fromChildParent), "helper-out"),
+		w: os.NewFile(uintptr(toChildParent), "helper-in"),
+	}
+
+	args := []string{"helper",
+		"-ipc", fmt.Sprintf("%d,%d", toChildChild, fromChildChild),
+		"-logfile", filepath.Join(StateDir(), "helper.log"),
+	}
 	cmdline := syscall.EscapeArg(s.exe)
 	for _, a := range args {
 		cmdline += " " + syscall.EscapeArg(a)
@@ -212,8 +278,9 @@ func (s *supervisor) startHelper(session uint32) error {
 	si := &windows.StartupInfo{Cb: uint32(unsafe.Sizeof(windows.StartupInfo{})), Desktop: desk}
 	var pi windows.ProcessInformation
 	const createNoWindow = 0x08000000
-	if err := windows.CreateProcessAsUser(tok, nil, cmd, nil, nil, false,
+	if err := windows.CreateProcessAsUser(tok, nil, cmd, nil, nil, true,
 		createNoWindow|windows.CREATE_SUSPENDED, nil, nil, si, &pi); err != nil {
+		pipes.Close()
 		return fmt.Errorf("CreateProcessAsUser: %w", err)
 	}
 	if err := windows.AssignProcessToJobObject(s.job, pi.Process); err != nil {
@@ -222,6 +289,8 @@ func (s *supervisor) startHelper(session uint32) error {
 	windows.ResumeThread(pi.Thread)
 	windows.CloseHandle(pi.Thread)
 	s.proc, s.session, s.lastStart = pi.Process, session, time.Now()
+	s.client = deskipc.NewClient(pipes)
+	s.hub.Set(s.client)
 	log.Printf("started helper pid %d in session %d", pi.ProcessId, session)
 	return nil
 }

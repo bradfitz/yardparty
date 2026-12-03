@@ -10,6 +10,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"flag"
+	"fmt"
 	"log"
 	"math/big"
 	"net"
@@ -71,9 +72,32 @@ func main() {
 		}
 		return
 	}
+	newDesktop := newPlatformDesktop
+	if *useSynth {
+		newDesktop = newSynthDesktop
+	}
+	log.Fatal(serve(newDesktop))
+}
+
+func newSynthDesktop() (rdp.Desktop, error) {
+	d := synth.New(1280, 800)
+	if *synthResize > 0 {
+		go func() {
+			for range time.Tick(*synthResize) {
+				d.ToggleSize()
+			}
+		}()
+	}
+	return d, nil
+}
+
+// serve runs the RDP server(s) configured by flags, getting a desktop
+// for each authorized connection from newDesktop. It returns only on
+// error.
+func serve(newDesktop func() (rdp.Desktop, error)) error {
 	cert, err := loadOrCreateCert()
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
 	tlsConfig := &tls.Config{Certificates: []tls.Certificate{cert}}
 	if *tsCert {
@@ -97,38 +121,29 @@ func main() {
 						return nil, err
 					}
 				}
-				if *useSynth {
-					d := synth.New(1280, 800)
-					if *synthResize > 0 {
-						go func() {
-							for range time.Tick(*synthResize) {
-								d.ToggleSize()
-							}
-						}()
-					}
-					return d, nil
-				}
-				return newPlatformDesktop()
+				return newDesktop()
 			},
 		}
 	}
+	errc := make(chan error, 2)
 	if *devListen != "" {
 		ln, err := net.Listen("tcp", *devListen)
 		if err != nil {
-			log.Fatal(err)
+			return err
 		}
 		if ap, ok := ln.Addr().(*net.TCPAddr); !ok || !ap.IP.IsLoopback() {
-			log.Fatalf("--dev-listen address %v is not loopback", ln.Addr())
+			return fmt.Errorf("--dev-listen address %v is not loopback", ln.Addr())
 		}
 		log.Printf("winrdp serving WITHOUT AUTH on %v", ln.Addr())
-		go func() { log.Fatal(newServer(false).Serve(ln)) }()
+		go func() { errc <- newServer(false).Serve(ln) }()
 	}
 	ln, err := net.Listen("tcp", *listen)
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
 	log.Printf("winrdp listening on %v", ln.Addr())
-	log.Fatal(newServer(!*noAuth).Serve(ln))
+	go func() { errc <- newServer(!*noAuth).Serve(ln) }()
+	return <-errc
 }
 
 func allowedUsers() []string {

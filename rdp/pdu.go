@@ -249,7 +249,7 @@ func demandActive(shareID uint32, sp sessionParams) []byte {
 	add(capVirtualChan, w.b)
 
 	w = &writer{}
-	w.u32(maxFastPathUpdate)
+	w.u32(0x200000)
 	add(capMultifragment, w.b)
 
 	var combined []byte

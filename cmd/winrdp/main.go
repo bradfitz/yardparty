@@ -28,6 +28,7 @@ var (
 	noAuth    = flag.Bool("insecure-no-auth", false, "accept any credentials (testing only)")
 	devListen = flag.String("dev-listen", "", "if non-empty, a loopback address on which to also serve without authentication (testing only)")
 	logFile   = flag.String("logfile", "", "if non-empty, append logs to this file")
+	expFlag   = flag.String("exp", "", "comma-separated debugging experiments")
 )
 
 func main() {
@@ -46,8 +47,9 @@ func main() {
 	}
 	newServer := func(requireAuth bool) *rdp.Server {
 		return &rdp.Server{
-			TLSConfig: &tls.Config{Certificates: []tls.Certificate{cert}},
-			Verbose:   *verbose,
+			TLSConfig:  &tls.Config{Certificates: []tls.Certificate{cert}},
+			Verbose:    *verbose,
+			Experiment: *expFlag,
 			NewSession: func(ci *rdp.ConnInfo) (rdp.Desktop, error) {
 				if requireAuth {
 					if err := authenticate(ci); err != nil {

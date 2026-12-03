@@ -9,6 +9,7 @@ import (
 	"io"
 	"log"
 	"net"
+	"strings"
 	"sync"
 	"time"
 )
@@ -32,6 +33,18 @@ type Server struct {
 
 	// Verbose enables protocol-level debug logging.
 	Verbose bool
+
+	// Experiment is a comma-separated list of debugging knobs.
+	Experiment string
+}
+
+func (s *Server) exp(name string) bool {
+	for _, e := range strings.Split(s.Experiment, ",") {
+		if e == name {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) logf(format string, args ...any) {
@@ -234,6 +247,12 @@ func (c *conn) serve() error {
 		return fmt.Errorf("initial capture: %w", err)
 	}
 	c.sp = sessionParams{width: frame.Width, height: frame.Height, bpp: chooseBPP(cd)}
+	switch {
+	case c.s.exp("bpp16"):
+		c.sp.bpp = 16
+	case c.s.exp("bpp24"):
+		c.sp.bpp = 24
+	}
 	if err := c.writeIO(demandActive(c.shareID, c.sp)); err != nil {
 		return err
 	}
@@ -264,9 +283,10 @@ func (c *conn) serve() error {
 }
 
 func chooseBPP(cd *clientData) int {
+	// Microsoft clients disconnect (error 0x1204) on uncompressed 32bpp
+	// bitmaps, which require RDP 6.0 planar compression. Until that is
+	// implemented, use 24bpp, which they accept uncompressed.
 	switch {
-	case cd.supportedColorDepths&rnsUD32BPPSupport != 0 && cd.earlyCapabilityFlags&rnsUDCSWant32BPPSession != 0:
-		return 32
 	case cd.supportedColorDepths&rnsUD24BPPSupport != 0:
 		return 24
 	default:
@@ -404,7 +424,7 @@ func (c *conn) frameLoop(ctx context.Context) error {
 		suppressed, refresh := c.suppressed, c.refresh
 		c.refresh = false
 		c.mu.Unlock()
-		if !suppressed {
+		if !suppressed && !c.s.exp("noframes") {
 			if refresh {
 				prev = nil
 			}
@@ -444,7 +464,7 @@ func (c *conn) sendChanges(prev, cur *Frame) error {
 	}
 	for _, r := range rects {
 		u := bitmapUpdate(cur, r, c.sp.bpp)
-		if size+3+len(u.data) > maxFastPathUpdate {
+		if len(batch) > 0 {
 			if err := flush(); err != nil {
 				return err
 			}

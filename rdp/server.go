@@ -15,6 +15,12 @@ import (
 	"time"
 )
 
+// sendBufferSize is the TCP send buffer size for client connections.
+// It bounds the latency added by queued output to about
+// sendBufferSize/bandwidth (40ms at 6 MB/s), at the cost of capping
+// throughput at sendBufferSize/RTT on high-latency links.
+const sendBufferSize = 256 << 10
+
 // Server is an RDP server that shares a Desktop with clients.
 type Server struct {
 	// TLSConfig is the TLS configuration used to secure connections. It
@@ -164,6 +170,15 @@ func (c *conn) readMCS() (*domainPDU, error) {
 func (s *Server) ServeConn(nc net.Conn) error {
 	defer nc.Close()
 	c := &conn{s: s, raw: nc, shareID: 0x103EA, wake: make(chan struct{}, 1), reactivated: make(chan struct{}, 1)}
+	// Keep the kernel send buffer small so that a slow link pushes back
+	// on the frame loop quickly (and skipped frames merge into the next
+	// one) instead of queueing seconds of frames. Clients like the
+	// macOS Windows App suspend GFX frame acknowledgements, leaving TCP
+	// as the only flow control.
+	if tc, ok := nc.(*net.TCPConn); ok {
+		tc.SetWriteBuffer(sendBufferSize)
+		tc.SetNoDelay(true)
+	}
 	err := c.serve()
 	if c.disp != nil {
 		c.disp.close()
@@ -600,6 +615,12 @@ func (c *conn) frameLoop(ctx context.Context) error {
 		// With GFX, don't capture while too many frames await the
 		// client's acknowledgement; changes accumulate meanwhile.
 		throttled := gfxOn && !c.gfx.canSend()
+		if throttled {
+			c.gfx.noteThrottled()
+		}
+		if gfxOn {
+			c.gfx.maybeLogStats()
+		}
 		// A client that offers GFX expects no legacy bitmap updates, so
 		// give it a moment to finish the GFX handshake first.
 		if c.gfx != nil && !gfxOn && time.Since(start) < 3*time.Second {

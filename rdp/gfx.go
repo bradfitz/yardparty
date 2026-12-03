@@ -4,7 +4,9 @@ import (
 	"encoding/binary"
 	"fmt"
 	"image"
+	"runtime"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -76,6 +78,50 @@ type gfxHandler struct {
 	sentAny    bool
 	suspendAck bool // client asked not to wait for acknowledgements
 	lastAckAt  time.Time
+
+	// Statistics, logged periodically when verbose.
+	sentAt     map[uint32]time.Time // send time of unacknowledged frames
+	stFrames   int
+	stBytes    int
+	stEncode   time.Duration
+	stRTTSum   time.Duration
+	stRTTMax   time.Duration
+	stAcks     int
+	stThrottle int // frame loop ticks skipped waiting for acknowledgements
+	stSince    time.Time
+}
+
+// noteThrottled records a frame loop tick skipped for flow control.
+func (g *gfxHandler) noteThrottled() {
+	g.mu.Lock()
+	g.stThrottle++
+	g.mu.Unlock()
+}
+
+// maybeLogStats logs and resets the statistics every 10 seconds.
+func (g *gfxHandler) maybeLogStats() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.stSince.IsZero() {
+		g.stSince = time.Now()
+		return
+	}
+	el := time.Since(g.stSince)
+	if el < 10*time.Second {
+		return
+	}
+	if g.stFrames > 0 {
+		var avg time.Duration
+		if g.stAcks > 0 {
+			avg = g.stRTTSum / time.Duration(g.stAcks)
+		}
+		g.c.vlogf("gfx stats: %.1f frames/s, %.0f KB/s, encode %v/frame, ack RTT avg %v max %v, %d throttled ticks",
+			float64(g.stFrames)/el.Seconds(), float64(g.stBytes)/1024/el.Seconds(),
+			(g.stEncode / time.Duration(g.stFrames)).Round(time.Microsecond),
+			avg.Round(time.Millisecond), g.stRTTMax.Round(time.Millisecond), g.stThrottle)
+	}
+	g.stFrames, g.stBytes, g.stEncode, g.stRTTSum, g.stRTTMax, g.stAcks, g.stThrottle = 0, 0, 0, 0, 0, 0, 0
+	g.stSince = time.Now()
 }
 
 func (g *gfxHandler) opened(ch *dvChannel) error {
@@ -222,7 +268,21 @@ func (g *gfxHandler) handlePDU(cmd uint16, body []byte) error {
 		id := r.u32()
 		g.mu.Lock()
 		g.lastAcked, g.lastAckAt = id, time.Now()
-		g.suspendAck = depth == gfxSuspendAck
+		if susp := depth == gfxSuspendAck; susp != g.suspendAck {
+			g.suspendAck = susp
+			g.c.vlogf("gfx: client suspend acknowledgements = %v", susp)
+		}
+		if t, ok := g.sentAt[id]; ok {
+			rtt := time.Since(t)
+			g.stRTTSum += rtt
+			g.stRTTMax = max(g.stRTTMax, rtt)
+			g.stAcks++
+			for fid := range g.sentAt {
+				if fid <= id {
+					delete(g.sentAt, fid)
+				}
+			}
+		}
 		g.mu.Unlock()
 		g.c.poke()
 	case gfxQoEFrameAck:
@@ -341,27 +401,43 @@ func (g *gfxHandler) sendFrame(f *Frame, rs []image.Rectangle, alphaPlane, useRF
 	sw.u32(gfxTimestamp(time.Now()))
 	sw.u32(id)
 	pdus = append(pdus, gfxPDU(gfxStartFrame, sw.b)...)
+	start := time.Now()
 	var st frameStats
-	var rfxTiles []image.Point
-	var rfxRects []image.Rectangle
-	for _, r := range rs {
+	// Encode tiles in parallel: they're independent, and on a busy
+	// screen encoding on one core took 50-170ms per frame.
+	encoded := make([][]byte, len(rs))
+	isRFX := make([]bool, len(rs))
+	parallelFor(len(rs), func(i int) {
+		r := rs[i]
 		pdu := wireToSurfacePlanar(f, r, alphaPlane)
 		if useRFX && float64(len(pdu)) > rfxThreshold*float64(r.Dx()*r.Dy()*4) {
-			rfxTiles = append(rfxTiles, r.Min)
-			rfxRects = append(rfxRects, r)
-			continue
+			pdu = wireToSurfaceRFX(f, r.Min, r, id)
+			isRFX[i] = true
 		}
+		encoded[i] = pdu
+	})
+	for i, pdu := range encoded {
 		pdus = append(pdus, pdu...)
-		st.planarTiles++
+		if isRFX[i] {
+			st.rfxTiles++
+		} else {
+			st.planarTiles++
+		}
 	}
-	for i, t := range rfxTiles {
-		pdus = append(pdus, wireToSurfaceRFX(f, t, rfxRects[i], id)...)
-	}
-	st.rfxTiles = len(rfxTiles)
 	ew := &writer{}
 	ew.u32(id)
 	pdus = append(pdus, gfxPDU(gfxEndFrame, ew.b)...)
 	st.bytes = len(pdus)
+	enc := time.Since(start)
+	g.mu.Lock()
+	if g.sentAt == nil {
+		g.sentAt = make(map[uint32]time.Time)
+	}
+	g.sentAt[id] = time.Now() // before sending, so a fast ack finds it
+	g.stFrames++
+	g.stBytes += st.bytes
+	g.stEncode += enc
+	g.mu.Unlock()
 	return st, g.send(pdus)
 }
 
@@ -413,4 +489,31 @@ func wireToSurfacePlanar(f *Frame, r image.Rectangle, alphaPlane bool) []byte {
 func gfxTimestamp(t time.Time) uint32 {
 	t = t.UTC()
 	return uint32(t.Hour())<<22 | uint32(t.Minute())<<16 | uint32(t.Second())<<10 | uint32(t.Nanosecond()/1e6)
+}
+
+// parallelFor calls f(i) for i in [0, n) using all CPUs.
+func parallelFor(n int, f func(i int)) {
+	workers := min(runtime.NumCPU(), n)
+	if workers <= 1 {
+		for i := range n {
+			f(i)
+		}
+		return
+	}
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				i := int(next.Add(1) - 1)
+				if i >= n {
+					return
+				}
+				f(i)
+			}
+		}()
+	}
+	wg.Wait()
 }

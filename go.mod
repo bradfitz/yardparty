@@ -3,6 +3,7 @@ module github.com/tailscale/winrdp
 go 1.27.4
 
 require (
+	github.com/godbus/dbus/v5 v5.2.2
 	golang.org/x/sys v0.50.0
 	tailscale.com v1.106.3
 )

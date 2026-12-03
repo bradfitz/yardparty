@@ -552,3 +552,62 @@ untested.
   capture, damage updates, typing with Shift and Ctrl shortcuts,
   clicks (focus between tiled windows), window dragging, wheel
   scrolling, and clipboard text both ways (with wl-copy/wl-paste).
+
+## GNOME (gnomedesk) and PipeWire (pipewire)
+
+* gnomedesk uses Mutter's own D-Bus APIs (org.gnome.Mutter.RemoteDesktop
+  and .ScreenCast, as gnome-remote-desktop does) rather than the
+  xdg-desktop-portal: no consent dialog, and it works in a headless
+  session. Flow: RemoteDesktop.CreateSession, read its SessionId,
+  ScreenCast.CreateSession({remote-desktop-session-id}),
+  RecordMonitor("", {cursor-mode: 2 (metadata)}), RemoteDesktop
+  Session.Start, then wait for the stream's PipeWireStreamAdded(node).
+  Sessions belong to the D-Bus connection that created them (they
+  vanish when it disconnects), so use a private connection.
+* Input: NotifyPointerMotionAbsolute(stream path, x, y),
+  NotifyPointerButton(evdev button), NotifyPointerAxisDiscrete,
+  NotifyKeyboardKeycode(evdev code) and NotifyKeyboardKeysym, which
+  makes Unicode typing possible (keysym = code point for Latin-1, else
+  0x01000000 | code point). Unlike wlroots, Mutter tracks modifiers
+  from the key events itself.
+* Clipboard: EnableClipboard, then SelectionOwnerChanged signals; read
+  with SelectionRead(mime) -> fd. Mutter sends the "mime-types" option
+  as a one-element struct, signature (as), not a bare as. Setting:
+  SetSelection({mime-types}), then answer SelectionTransfer(mime,
+  serial) with SelectionWrite(serial) -> fd and SelectionWriteDone.
+* package pipewire is a pure-Go PipeWire client (no libpipewire) that
+  consumes a video stream: it creates a client-node with one input
+  port, lets WirePlumber link it to the target (node.target +
+  node.autoconnect, as pw_stream does), receives the negotiated Format
+  (BGRx from Mutter when no modifier is offered, so shared memory
+  rather than DMA-BUF), maps the buffers announced with add_mem, and
+  runs the graph cycle by hand: on each eventfd wakeup it reads the
+  spa_io_buffers area, consumes the frame, writes NEED_DATA, marks its
+  activation FINISHED and decrements the driver's pending count,
+  waking it when it reaches zero. Every Core.ping must be answered
+  with pong, or nothing progresses. pipewire/PROTOCOL.md has the
+  details, extracted from the PipeWire 1.0.5 source.
+* A GStreamer trace is a handy reference: PIPEWIRE_DEBUG="4,mod.protocol-native:5,conn.protocol-native:5"
+  gst-launch-1.0 pipewiresrc path=NODE ! ... logs every message with
+  its POD contents.
+* Mutter's frames carry VideoDamage metadata (applied directly to the
+  fan-out screen) and cursor metadata (position, hotspot and, when it
+  changes, an RGBA bitmap), so gnomedesk implements PointerSource.
+* Open issue, seen on headless gnome-shell 46: the cursor metadata
+  lags. A frame recorded for a pointer event still shows the cursor
+  state from before the event, and no follow-up frame arrives until
+  the next event, so after the mouse stops the client can show the
+  previous cursor shape (an arrow over a text field, say). Re-sending
+  the same position or nudging a pixel didn't help. Possibly specific
+  to headless Mutter, where nothing repaints when only the cursor
+  moves; check on a real GNOME desktop.
+* Testing: dbus-run-session with pipewire, wireplumber and
+  gnome-shell --headless --virtual-monitor 1280x800 --wayland, with a
+  private XDG_RUNTIME_DIR. Apps launched from the overview often fail
+  there (no systemd, no GPU); start foot directly with WAYLAND_DISPLAY.
+* Verified with FreeRDP against headless GNOME 46 and PipeWire 1.0.5:
+  capture with damage, typing (Shift, Super), clicks, cursor shapes
+  (with the lag above) and clipboard both ways, including Unicode.
+* KDE Plasma isn't supported yet; it needs the xdg-desktop-portal
+  RemoteDesktop/ScreenCast portals (with a consent dialog), feeding the
+  same pipewire package via OpenPipeWireRemote (ConnectVideoFD).

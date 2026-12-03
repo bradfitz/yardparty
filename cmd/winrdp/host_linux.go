@@ -4,20 +4,24 @@ import (
 	"errors"
 	"flag"
 	"os"
+	"strings"
 
 	"github.com/tailscale/winrdp/fbdesk"
+	"github.com/tailscale/winrdp/gnomedesk"
 	"github.com/tailscale/winrdp/rdp"
 	"github.com/tailscale/winrdp/wldesk"
 )
 
 var (
 	fbDevice      = flag.String("fb", "/dev/fb0", "Linux framebuffer device to share (when not using Wayland)")
-	linuxBackend  = flag.String("backend", "auto", `Linux capture backend: "wayland", "fb" (framebuffer), or "auto" (Wayland if $WAYLAND_DISPLAY is set)`)
+	linuxBackend  = flag.String("backend", "auto", `Linux capture backend: "gnome" (Mutter remote desktop API), "wayland" (wlroots protocols), "fb" (framebuffer), or "auto" (GNOME under GNOME, else Wayland if $WAYLAND_DISPLAY is set, else framebuffer)`)
 	waylandOutput = flag.String("wayland-output", "", "Wayland output (monitor) name to share; empty means the first")
 )
 
 func newPlatformDesktop() (rdp.Desktop, error) {
 	switch b := *linuxBackend; {
+	case b == "gnome" || b == "auto" && isGNOME():
+		return gnomedesk.New(gnomedesk.Options{})
 	case b == "wayland" || b == "auto" && os.Getenv("WAYLAND_DISPLAY") != "":
 		return wldesk.New(wldesk.Options{Output: *waylandOutput})
 	case b == "fb" || b == "auto":
@@ -25,6 +29,16 @@ func newPlatformDesktop() (rdp.Desktop, error) {
 	default:
 		return nil, errors.New("unknown -backend " + b)
 	}
+}
+
+// isGNOME reports whether this looks like a GNOME session.
+func isGNOME() bool {
+	for _, d := range strings.Split(os.Getenv("XDG_CURRENT_DESKTOP"), ":") {
+		if strings.EqualFold(d, "GNOME") {
+			return true
+		}
+	}
+	return false
 }
 
 func authenticate(ci *rdp.ConnInfo) error {

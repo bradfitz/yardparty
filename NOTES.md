@@ -196,6 +196,9 @@ untested.
 * Tiles whose planar encoding is over 30% of raw are photographic and
   are sent with RemoteFX instead (lossy DWT): a photo-like 64x64 tile is
   about 7% of raw at about 37 dB PSNR; text and UI stay lossless planar.
+  On the test host's 1856x1392 desktop with a large photo open, a full
+  frame was 23.7% of raw with planar only and 8.2% with the hybrid (206
+  of 638 tiles RemoteFX).
 * mstsc rejects a CAVIDEO WireToSurface1 that carries many tiles
   across a surface-sized destRect (event log: "GfxEventDecodingW2S1PduFailed
   (error code 0x80070057)", disconnect reason 4360 = 0x1108), although

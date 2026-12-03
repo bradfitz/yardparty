@@ -92,6 +92,9 @@ type conn struct {
 	desk    Desktop
 	nla     *nlaResult // non-nil if the client authenticated with NLA
 
+	vchans map[uint16]*vchannel // static virtual channels by MCS channel ID
+	clip   *cliprdr             // non-nil if clipboard sharing is active
+
 	multifragMax uint32 // client's fast-path reassembly limit
 
 	// Cursor state, owned by the frame loop except for lastMouse*, which
@@ -225,6 +228,11 @@ func (c *conn) serve() error {
 	c.vlogf("client: name=%q build=%d size=%dx%d channels=%v depths=%#x early=%#x",
 		cd.clientName, cd.clientBuild, cd.width, cd.height, cd.channels, cd.supportedColorDepths, cd.earlyCapabilityFlags)
 	c.userID = uint16(firstVChannelID + len(cd.channels))
+	c.vchans = make(map[uint16]*vchannel)
+	for i, name := range cd.channels {
+		id := uint16(firstVChannelID + i)
+		c.vchans[id] = &vchannel{name: name, id: id, options: cd.channelOpts[i]}
+	}
 	if err := c.write(x224Data(connectResponse(serverData(cr.protocols, len(cd.channels))))); err != nil {
 		return err
 	}
@@ -363,8 +371,16 @@ func (c *conn) readLoop(activated chan struct{}) error {
 		if d.choice == mcsDisconnectProviderUlt {
 			return io.EOF
 		}
-		if d.choice != mcsSendDataRequest || d.channelID != ioChannelID {
-			continue // ignore virtual channel traffic
+		if d.choice != mcsSendDataRequest {
+			continue
+		}
+		if d.channelID != ioChannelID {
+			if vc := c.vchans[d.channelID]; vc != nil {
+				if err := vc.receive(d.data); err != nil {
+					return err
+				}
+			}
+			continue
 		}
 		r := &reader{b: d.data}
 		r.u16() // totalLength
@@ -399,6 +415,9 @@ func (c *conn) readLoop(activated chan struct{}) error {
 			}
 			if done && !isActive {
 				isActive = true
+				if err := c.startChannels(); err != nil {
+					return err
+				}
 				close(activated)
 			}
 		}
@@ -448,6 +467,32 @@ func (c *conn) handleData(pt2 uint8, p []byte, sink deskSink) (done bool, err er
 	return false, nil
 }
 
+// startChannels starts the virtual channel protocols the server supports
+// once the connection is active.
+func (c *conn) startChannels() error {
+	cb, ok := c.desk.(Clipboard)
+	if !ok {
+		return nil
+	}
+	for _, vc := range c.vchans {
+		if vc.name == "cliprdr" {
+			c.clip = newCliprdr(c, vc, cb)
+			return c.clip.start()
+		}
+	}
+	return nil
+}
+
+// writeVChannel sends msg to the client on virtual channel vc.
+func (c *conn) writeVChannel(vc *vchannel, msg []byte) error {
+	for _, chunk := range vc.chunks(msg) {
+		if err := c.write(x224Data(sendDataIndication(vc.id, chunk))); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (c *conn) poke() {
 	select {
 	case c.wake <- struct{}{}:
@@ -462,6 +507,7 @@ func (c *conn) frameLoop(ctx context.Context) error {
 		interval = 33 * time.Millisecond
 	}
 	var prev *Frame
+	var lastClipPoll time.Time
 	t := time.NewTicker(interval)
 	defer t.Stop()
 	for {
@@ -486,6 +532,12 @@ func (c *conn) frameLoop(ctx context.Context) error {
 			}
 			prev = cloneFrame(prev, f)
 			if err := c.sendPointer(); err != nil {
+				return err
+			}
+		}
+		if c.clip != nil && time.Since(lastClipPoll) > 250*time.Millisecond {
+			lastClipPoll = time.Now()
+			if err := c.clip.poll(); err != nil {
 				return err
 			}
 		}

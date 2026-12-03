@@ -181,6 +181,7 @@ type clientData struct {
 	earlyCapabilityFlags uint16
 	selectedProtocol     uint32
 	channels             []string
+	channelOpts          []uint32
 }
 
 const (
@@ -263,11 +264,12 @@ func parseClientData(blocks []byte) (*clientData, error) {
 			}
 			for range count {
 				name := b.take(8)
-				b.u32() // options
+				opts := b.u32()
 				if b.err != nil {
 					return nil, fmt.Errorf("rdp: short CS_NET: %w", b.err)
 				}
 				cd.channels = append(cd.channels, string(bytes.TrimRight(name, "\x00")))
+				cd.channelOpts = append(cd.channelOpts, opts)
 			}
 		}
 	}

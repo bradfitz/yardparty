@@ -72,6 +72,11 @@ computed value.
 
 ### NLA (CredSSP)
 
+**Status: a successful NLA logon is untested.** Only the failure path
+(FreeRDP with a wrong password gets ERRCONNECT_LOGON_FAILURE) has been
+verified. A successful logon via mstsc or the Windows App still needs
+testing.
+
 * We select PROTOCOL_HYBRID (not HYBRID_EX, which would also need the
   Early User Authorization Result PDU) when the client offers it.
 * The security package is SSPI "Negotiate" on Windows (AcceptSecurityContext
@@ -111,6 +116,22 @@ computed value.
   above 100%, cursors are bigger than 32x32 (48x48 at 150%).
 * FreeRDP handles fragmented pointer updates and the pointer cache.
 
+### Clipboard (cliprdr)
+
+* Static virtual channel chunks carry a CHANNEL_PDU_HEADER (total
+  length, FIRST/LAST flags). If the client's CS_NET options for the
+  channel include CHANNEL_OPTION_SHOW_PROTOCOL, server chunks must set
+  CHANNEL_FLAG_SHOW_PROTOCOL. We advertise VCCAPS_NO_COMPR, so client
+  chunks are never compressed.
+* Server sends Clipboard Capabilities then Monitor Ready; the client
+  replies with its capabilities and an initial Format List (empty from
+  FreeRDP even when the X clipboard has text: it only announces
+  changes made after connecting).
+* We fetch CF_UNICODETEXT eagerly when the client announces it, rather
+  than using delayed rendering, and announce local changes by polling
+  GetClipboardSequenceNumber every 250ms. The sequence number returned
+  after our own SetClipboardData suppresses echoing it back.
+
 ## Windows notes
 
 * A process started over SSH (tailcat's no-auth-ssh) runs in the
@@ -122,6 +143,11 @@ computed value.
   channel that uses classic AND/XOR inversion. Treating alpha==0 as
   transparent makes it invisible. Send such cursors with xorBpp=24 and
   the AND mask so the client applies (screen AND mask) XOR color.
+* Setting the clipboard needs an owner window (with OpenClipboard(NULL),
+  EmptyClipboard leaves no owner and SetClipboardData fails), and the
+  owner's thread must pump messages, since other apps' clipboard calls
+  send it messages synchronously. We use a message-only window on a
+  dedicated locked thread that waits in MsgWaitForMultipleObjects.
 * Cursor bitmaps with alpha are premultiplied; RDP pointers expect
   straight alpha.
 * GDI DIB sections must not be freed while another goroutine may still

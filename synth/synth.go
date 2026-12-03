@@ -4,6 +4,7 @@
 package synth
 
 import (
+	"fmt"
 	"log"
 	"sync"
 
@@ -70,7 +71,13 @@ func (d *Desktop) Key(e rdp.KeyEvent) {
 	if e.Down {
 		d.mu.Lock()
 		d.keys++
+		n := d.keys
 		d.mu.Unlock()
+		// Pressing F5 acts like a local application copying text, to
+		// exercise server-to-client clipboard sharing.
+		if e.Scancode == 0x3F && !e.IsUnicode {
+			SetLocalClipboard(fmt.Sprintf("hello from synth %d", n))
+		}
 	}
 }
 
@@ -144,4 +151,42 @@ func (d *Desktop) Pointer() (rdp.PointerState, error) {
 		st.Shape = monoShape
 	}
 	return st, nil
+}
+
+// clipboard is the synthetic desktop's in-memory clipboard.
+var clipboard struct {
+	sync.Mutex
+	seq  uint32
+	text string
+	has  bool
+}
+
+// SetLocalClipboard sets the synthetic clipboard as if a local
+// application had copied text.
+func SetLocalClipboard(text string) {
+	clipboard.Lock()
+	defer clipboard.Unlock()
+	clipboard.seq++
+	clipboard.text, clipboard.has = text, true
+}
+
+func (d *Desktop) ClipboardSequence() uint32 {
+	clipboard.Lock()
+	defer clipboard.Unlock()
+	return clipboard.seq
+}
+
+func (d *Desktop) ClipboardText() (string, bool) {
+	clipboard.Lock()
+	defer clipboard.Unlock()
+	return clipboard.text, clipboard.has
+}
+
+func (d *Desktop) SetClipboardText(text string) (uint32, error) {
+	clipboard.Lock()
+	defer clipboard.Unlock()
+	clipboard.seq++
+	clipboard.text, clipboard.has = text, true
+	d.Logf("synth: clipboard set to %q", text)
+	return clipboard.seq, nil
 }

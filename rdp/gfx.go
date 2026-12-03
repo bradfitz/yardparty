@@ -252,6 +252,12 @@ func (g *gfxHandler) ensureSurface(w, h int) error {
 		return nil
 	}
 	var pdus []byte
+	// Delete the old surface before resetting the graphics state.
+	if hadSurface {
+		dw := &writer{}
+		dw.u16(gfxSurfaceID)
+		pdus = append(pdus, gfxPDU(gfxDeleteSurface, dw.b)...)
+	}
 	rw := &writer{}
 	rw.u32(uint32(w))
 	rw.u32(uint32(h))
@@ -263,11 +269,6 @@ func (g *gfxHandler) ensureSurface(w, h int) error {
 	rw.u32(1) // flags: MONITOR_PRIMARY
 	rw.zeros(340 - 8 - rw.len())
 	pdus = append(pdus, gfxPDU(gfxResetGraphics, rw.b)...)
-	if hadSurface {
-		dw := &writer{}
-		dw.u16(gfxSurfaceID)
-		pdus = append(pdus, gfxPDU(gfxDeleteSurface, dw.b)...)
-	}
 	cw := &writer{}
 	cw.u16(gfxSurfaceID)
 	cw.u16(uint16(w))

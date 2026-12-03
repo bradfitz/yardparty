@@ -169,6 +169,9 @@ untested.
   disconnects. Verified on the test host: a 1950x1230 request selected
   1920x1200 and disconnecting restored 2496x1664. Also verified by the
   user with the macOS Windows App.
+* TODO: if the service stops (or is redeployed) while a client has
+  changed the resolution, nothing restores it until the next
+  Display Control client disconnects or a reboot.
 
 ### Graphics pipeline (RDPGFX)
 

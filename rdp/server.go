@@ -743,9 +743,16 @@ func (c *conn) sendChangesGFX(prev, cur *Frame) error {
 	// unless the gfxalpha experiment asks for one. Classic RemoteFX
 	// (CAVIDEO) is off by default: the macOS Windows App rejects it
 	// ("Invalid codec ID was used"); mstsc and FreeRDP accept it.
-	st, err := c.gfx.sendFrame(cur, moves, rects, c.s.exp("gfxalpha"), c.s.exp("rfx"))
+	photo := photoProgressive
+	switch {
+	case c.s.exp("rfx"):
+		photo = photoRFX
+	case c.s.exp("noprog"):
+		photo = photoPlanar
+	}
+	st, err := c.gfx.sendFrame(cur, moves, rects, c.s.exp("gfxalpha"), photo)
 	if prev == nil {
-		c.vlogf("gfx full frame %dx%d: %d planar + %d RemoteFX tiles, %d bytes (%.1f%% of raw 32bpp)",
+		c.vlogf("gfx full frame %dx%d: %d planar + %d RemoteFX/progressive tiles, %d bytes (%.1f%% of raw 32bpp)",
 			cur.Width, cur.Height, st.planarTiles, st.rfxTiles, st.bytes, 100*float64(st.bytes)/float64(cur.Width*cur.Height*4))
 	}
 	return err

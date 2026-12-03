@@ -42,6 +42,11 @@ func (q rfxQuant) bytes() []byte {
 // (x0, y0), returning the RLGR1-coded Y, Cb and Cr components. Pixels
 // outside f repeat the nearest edge pixel.
 func rfxEncodeTile(f *Frame, x0, y0 int, q rfxQuant) (yd, cbd, crd []byte) {
+	return rfxEncodeTileMode(f, x0, y0, q, rfxRLGR3)
+}
+
+// rfxEncodeTileMode is rfxEncodeTile with a choice of RLGR variant.
+func rfxEncodeTileMode(f *Frame, x0, y0 int, q rfxQuant, mode int) (yd, cbd, crd []byte) {
 	var yc, cb, cr [4096]int32
 	for ty := range 64 {
 		sy := min(y0+ty, f.Height-1)
@@ -57,12 +62,12 @@ func rfxEncodeTile(f *Frame, x0, y0 int, q rfxQuant) (yd, cbd, crd []byte) {
 			cr[i] = (16378*r - 13714*g - 2663*b + 1<<9) >> 10
 		}
 	}
-	return rfxEncodeComponent(&yc, q), rfxEncodeComponent(&cb, q), rfxEncodeComponent(&cr, q)
+	return rfxEncodeComponent(&yc, q, mode), rfxEncodeComponent(&cb, q, mode), rfxEncodeComponent(&cr, q, mode)
 }
 
 // rfxEncodeComponent transforms, quantizes and entropy codes one tile
 // component.
-func rfxEncodeComponent(c *[4096]int32, q rfxQuant) []byte {
+func rfxEncodeComponent(c *[4096]int32, q rfxQuant, mode int) []byte {
 	coef := rfxDWT(c)
 	// Linearized sub-band layout: HL1 LH1 HH1 (1024 each), HL2 LH2 HH2
 	// (256 each), HL3 LH3 HH3 (64 each), LL3 (64).
@@ -90,7 +95,7 @@ func rfxEncodeComponent(c *[4096]int32, q rfxQuant) []byte {
 	for i := 4095; i > 4032; i-- {
 		out[i] -= out[i-1]
 	}
-	return rlgrEncode(out[:], rfxRLGR3)
+	return rlgrEncode(out[:], mode)
 }
 
 // rfxDWT performs the three-level 2-D DWT of a 64x64 component and
@@ -421,5 +426,102 @@ func rfxMessage(f *Frame, originX, originY, width, height int, tiles []image.Poi
 		binary.LittleEndian.PutUint32(w.b[sizeAt:], uint32(w.len()-tilesStart))
 	})
 	channelBlock(wbtFrameEnd, func() {})
+	return w.b
+}
+
+// Progressive codec ([MS-RDPEGFX] 2.2.4.2) block types.
+const (
+	pbtSync       = 0xCCC0
+	pbtFrameBegin = 0xCCC1
+	pbtFrameEnd   = 0xCCC2
+	pbtContext    = 0xCCC3
+	pbtRegion     = 0xCCC4
+	pbtTileSimple = 0xCCC5
+)
+
+// progressiveQuantBytes encodes q as an RFX_COMPONENT_CODEC_QUANT,
+// whose band order (LL3, HL3, LH3, HH3, HL2, LH2, HH2, HL1, LH1, HH1)
+// differs from TS_RFX_CODEC_QUANT.
+func progressiveQuantBytes(q rfxQuant) []byte {
+	return []byte{
+		q[qLL3] | q[qHL3]<<4,
+		q[qLH3] | q[qHH3]<<4,
+		q[qHL2] | q[qLH2]<<4,
+		q[qHH2] | q[qHL1]<<4,
+		q[qLH1] | q[qHH1]<<4,
+	}
+}
+
+// progressiveMessage builds an RFX_PROGRESSIVE_BITMAP_STREAM with one
+// frame containing the 64x64 tiles at tiles (absolute surface
+// positions) as non-progressive (simple) tiles, updating region rects.
+// It uses the original DWT (no Reduce-Extrapolate) and no sub-band
+// diffing, so each tile is the RemoteFX encoding with RLGR1.
+func progressiveMessage(f *Frame, tiles []image.Point, rects []image.Rectangle, frameIdx uint32, q rfxQuant) []byte {
+	type enc struct{ y, cb, cr []byte }
+	encs := make([]enc, len(tiles))
+	parallelFor(len(tiles), func(i int) {
+		y, cb, cr := rfxEncodeTileMode(f, tiles[i].X, tiles[i].Y, q, rfxRLGR1)
+		encs[i] = enc{y, cb, cr}
+	})
+	w := &writer{}
+	block := func(typ uint16, body func()) {
+		start := w.len()
+		w.u16(typ)
+		w.u32(0)
+		body()
+		binary.LittleEndian.PutUint32(w.b[start+2:], uint32(w.len()-start))
+	}
+	block(pbtSync, func() {
+		w.u32(0xCACCACCA)
+		w.u16(0x0100)
+	})
+	block(pbtContext, func() {
+		w.u8(0)   // ctxId
+		w.u16(64) // tileSize
+		w.u8(0)   // flags: no sub-band diffing
+	})
+	block(pbtFrameBegin, func() {
+		w.u32(frameIdx)
+		w.u16(1) // regionCount
+	})
+	block(pbtRegion, func() {
+		w.u8(64) // tileSize
+		w.u16(uint16(len(rects)))
+		w.u8(1) // numQuant
+		w.u8(0) // numProgQuant
+		w.u8(0) // flags: original DWT
+		w.u16(uint16(len(tiles)))
+		sizeAt := w.len()
+		w.u32(0) // tileDataSize
+		for _, r := range rects {
+			w.u16(uint16(r.Min.X))
+			w.u16(uint16(r.Min.Y))
+			w.u16(uint16(r.Dx()))
+			w.u16(uint16(r.Dy()))
+		}
+		w.bytes(progressiveQuantBytes(q))
+		tilesStart := w.len()
+		for i, t := range tiles {
+			e := encs[i]
+			block(pbtTileSimple, func() {
+				w.u8(0) // quantIdxY
+				w.u8(0) // quantIdxCb
+				w.u8(0) // quantIdxCr
+				w.u16(uint16(t.X / 64))
+				w.u16(uint16(t.Y / 64))
+				w.u8(0) // flags
+				w.u16(uint16(len(e.y)))
+				w.u16(uint16(len(e.cb)))
+				w.u16(uint16(len(e.cr)))
+				w.u16(0) // tailLen
+				w.bytes(e.y)
+				w.bytes(e.cb)
+				w.bytes(e.cr)
+			})
+		}
+		binary.LittleEndian.PutUint32(w.b[sizeAt:], uint32(w.len()-tilesStart))
+	})
+	block(pbtFrameEnd, func() {})
 	return w.b
 }

@@ -208,8 +208,17 @@ untested.
   in Confirm Active (which then applies only to legacy updates).
 * The Windows App rejects classic RemoteFX (CAVIDEO) in GFX: "Invalid
   codec ID was used" in DecodeWireToSurface1. It's off by default now
-  (`-exp rfx` enables it for mstsc/FreeRDP); photos need RemoteFX
-  Progressive or AVC for this client.
+  (`-exp rfx` enables it for mstsc/FreeRDP).
+* It accepts RemoteFX Progressive (codec 0x0009, sent with
+  WireToSurface2 and a codec context ID; tiles are addressed on the
+  whole surface). We send non-progressive "simple" tiles: the RemoteFX
+  tile encoding with RLGR1, the original DWT (region flags 0, no
+  Reduce-Extrapolate) and no sub-band diffing, so it reuses the
+  RemoteFX encoder. Note RFX_COMPONENT_CODEC_QUANT orders the bands
+  LL3, HL3, LH3, HH3, HL2, LH2, HH2, HL1, LH1, HH1 (HL before LH,
+  unlike TS_RFX_CODEC_QUANT). This is the default photo codec now
+  (`-exp noprog` for planar only). Verified with FreeRDP and (no decode
+  errors; not yet visually) the macOS Windows App.
 * The macOS Windows App disconnected with 0x200d when (a) it confirmed
   16bpp in Confirm Active while we kept sending legacy bitmaps at the
   24bpp we had demanded, and (b) the first full frame went out as

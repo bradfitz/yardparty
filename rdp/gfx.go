@@ -41,6 +41,9 @@ const (
 	gfxCodecUncompressed = 0x0000
 	gfxCodecCAVideo      = 0x0003 // RemoteFX
 	gfxCodecPlanar       = 0x000A
+	gfxCodecProgressive  = 0x0009
+
+	gfxWireToSurface2 = 0x0002
 )
 
 // Capability versions and flags.
@@ -413,7 +416,16 @@ type frameStats struct {
 // sendFrame sends the rectangles rs (64x64-aligned tiles) of f as one
 // GFX frame: lossless planar tiles where planar compresses well, and a
 // RemoteFX message for the rest, unless useRFX is false.
-func (g *gfxHandler) sendFrame(f *Frame, moves []Move, rs []image.Rectangle, alphaPlane, useRFX bool) (frameStats, error) {
+// photoCodec selects how photographic tiles are encoded in GFX frames.
+type photoCodec int
+
+const (
+	photoPlanar      photoCodec = iota // lossless planar for everything
+	photoRFX                           // classic RemoteFX (CAVIDEO), one tile per PDU
+	photoProgressive                   // RemoteFX Progressive simple tiles
+)
+
+func (g *gfxHandler) sendFrame(f *Frame, moves []Move, rs []image.Rectangle, alphaPlane bool, photo photoCodec) (frameStats, error) {
 	g.mu.Lock()
 	id := g.nextFrame
 	g.nextFrame++
@@ -447,23 +459,45 @@ func (g *gfxHandler) sendFrame(f *Frame, moves []Move, rs []image.Rectangle, alp
 	// Encode tiles in parallel: they're independent, and on a busy
 	// screen encoding on one core took 50-170ms per frame.
 	encoded := make([][]byte, len(rs))
-	isRFX := make([]bool, len(rs))
+	isPhoto := make([]bool, len(rs))
 	parallelFor(len(rs), func(i int) {
 		r := rs[i]
 		pdu := wireToSurfacePlanar(f, r, alphaPlane)
-		if useRFX && float64(len(pdu)) > rfxThreshold*float64(r.Dx()*r.Dy()*4) {
-			pdu = wireToSurfaceRFX(f, r.Min, r, id)
-			isRFX[i] = true
+		if photo != photoPlanar && float64(len(pdu)) > rfxThreshold*float64(r.Dx()*r.Dy()*4) {
+			isPhoto[i] = true
+			if photo == photoRFX {
+				pdu = wireToSurfaceRFX(f, r.Min, r, id)
+			} else {
+				pdu = nil // collected into one progressive message below
+			}
 		}
 		encoded[i] = pdu
 	})
+	var progTiles []image.Point
+	var progRects []image.Rectangle
 	for i, pdu := range encoded {
 		pdus = append(pdus, pdu...)
-		if isRFX[i] {
-			st.rfxTiles++
-		} else {
+		switch {
+		case !isPhoto[i]:
 			st.planarTiles++
+		case photo == photoProgressive:
+			progTiles = append(progTiles, rs[i].Min)
+			progRects = append(progRects, rs[i])
+			st.rfxTiles++
+		default:
+			st.rfxTiles++
 		}
+	}
+	if len(progTiles) > 0 {
+		msg := progressiveMessage(f, progTiles, progRects, id, rfxDefaultQuant)
+		w := &writer{}
+		w.u16(gfxSurfaceID)
+		w.u16(gfxCodecProgressive)
+		w.u32(1) // codecContextId
+		w.u8(gfxPixelFormatXRGB)
+		w.u32(uint32(len(msg)))
+		w.bytes(msg)
+		pdus = append(pdus, gfxPDU(gfxWireToSurface2, w.b)...)
 	}
 	ew := &writer{}
 	ew.u32(id)

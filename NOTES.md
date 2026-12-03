@@ -527,6 +527,13 @@ untested.
   events: without an explicit modifiers request, Shift+1 types "1".
   wldesk tracks depressed and locked XKB modifiers (Shift 0x1, Lock
   0x2, Control 0x4, Mod1/Alt 0x8, Mod2/NumLock 0x10, Mod4/Super 0x40).
+* NEEDS TESTING on real hardware: so far wldesk has only run against
+  headless sway and labwc on a server. Test on a Raspberry Pi running
+  Raspberry Pi OS's desktop (labwc), checking real outputs (hardware
+  cursor, scaling, rotation, multiple monitors), the screencopy buffer
+  format the GPU renderer offers, and input latency. The user plans to
+  provide Pi access. fbdesk was tested only on an EC2 console
+  framebuffer, so it should be tried on the Pi's console too.
 * Testing without a GPU or display: run sway headless with
   WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman
   and a private XDG_RUNTIME_DIR; grim confirms screencopy works. With

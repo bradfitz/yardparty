@@ -39,6 +39,8 @@ const (
 	reqClipText  = 7
 	reqClipSet   = 8
 	reqCloseView = 9
+	reqSetSize   = 10
+	reqRestore   = 11
 )
 
 const (
@@ -301,6 +303,19 @@ func handle(desk rdp.Desktop, views map[uint32]*viewState, typ byte, payload []b
 			}
 			e.u32(seq)
 		}
+	case reqSetSize, reqRestore:
+		rz, ok := desk.(rdp.Resizer)
+		if !ok {
+			return nil, errors.New("desktop can't be resized")
+		}
+		if typ == reqSetSize {
+			w, h := d.i32(), d.i32()
+			if d.err != nil {
+				return nil, d.err
+			}
+			return nil, rz.SetSize(w, h)
+		}
+		return nil, rz.RestoreSize()
 	default:
 		return nil, fmt.Errorf("unknown request type %d", typ)
 	}
@@ -565,4 +580,19 @@ func (c *Client) SetClipboardText(text string) (uint32, error) {
 	}
 	d := &dec{b: resp}
 	return d.u32(), d.err
+}
+
+// SetSize asks the remote desktop to change its resolution.
+func (c *Client) SetSize(w, h int) error {
+	e := &enc{}
+	e.i32(w)
+	e.i32(h)
+	_, err := c.call(reqSetSize, e.b)
+	return err
+}
+
+// RestoreSize asks the remote desktop to restore its resolution.
+func (c *Client) RestoreSize() error {
+	_, err := c.call(reqRestore, nil)
+	return err
 }

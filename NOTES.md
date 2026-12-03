@@ -148,6 +148,27 @@ untested.
 * The Windows App's Confirm Active input flags are 0xb1 (no
   INPUT_FLAG_MOUSEX, so no X1/X2 buttons).
 
+### Dynamic virtual channels and Display Control
+
+* drdynvc: the server sends a Capabilities Request (we use version 2,
+  which has priority charges but no compression), then Create Requests
+  for the channels it offers; each DVC PDU travels as one static
+  channel message (at most 1600 bytes), with DATA_FIRST + DATA for
+  larger messages.
+* Microsoft clients and FreeRDP don't send Bitmap Codecs or Surface
+  Commands capability sets even when the server's Demand Active
+  advertises them (tried with `-exp advcodecs`); richer codecs need the
+  graphics pipeline (RDPGFX) over drdynvc instead.
+* Display Control: after the server's Caps PDU, the client sends a
+  Monitor Layout whenever its window size changes (FreeRDP needs
+  `/dynamic-resolution` and only sends one on an actual window resize).
+  The server applies the latest layout after 400ms of quiet, choosing
+  the largest display mode that fits (a physical panel only has fixed
+  modes), which triggers Deactivation-Reactivation. The original mode
+  is restored (ChangeDisplaySettings(NULL)) when that client
+  disconnects. Verified on the test host: a 1950x1230 request selected
+  1920x1200 and disconnecting restored 2496x1664.
+
 ### Desktop size changes
 
 * Deactivation-Reactivation works with FreeRDP, mstsc and on real

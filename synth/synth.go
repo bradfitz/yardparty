@@ -206,3 +206,16 @@ func (d *Desktop) ToggleSize() {
 	}
 	d.sqX, d.sqY = min(d.sqX, d.w-1), min(d.sqY, d.h-1)
 }
+
+// SetSize implements rdp.Resizer.
+func (d *Desktop) SetSize(w, h int) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.w, d.h = max(200, min(w, 4096))&^1, max(200, min(h, 4096))&^1
+	d.sqX, d.sqY = min(d.sqX, d.w-1), min(d.sqY, d.h-1)
+	d.Logf("synth: resized to %dx%d", d.w, d.h)
+	return nil
+}
+
+// RestoreSize implements rdp.Resizer.
+func (d *Desktop) RestoreSize() error { return d.SetSize(1280, 800) }

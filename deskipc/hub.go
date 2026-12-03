@@ -191,3 +191,19 @@ func (p *proxy) Close() error {
 	}
 	return nil
 }
+
+func (p *proxy) SetSize(w, h int) error {
+	c := p.client()
+	if c == nil {
+		return errors.New("no desktop helper available")
+	}
+	return c.SetSize(w, h)
+}
+
+func (p *proxy) RestoreSize() error {
+	c := p.client()
+	if c == nil {
+		return errors.New("no desktop helper available")
+	}
+	return c.RestoreSize()
+}

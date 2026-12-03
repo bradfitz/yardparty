@@ -96,6 +96,8 @@ type conn struct {
 
 	vchans map[uint16]*vchannel // static virtual channels by MCS channel ID
 	clip   *cliprdr             // non-nil if clipboard sharing is active
+	dvc    *dvcManager          // non-nil if dynamic channels are active
+	disp   *dispHandler         // non-nil if Display Control is offered
 
 	multifragMax uint32 // client's fast-path reassembly limit
 
@@ -159,6 +161,9 @@ func (s *Server) ServeConn(nc net.Conn) error {
 	defer nc.Close()
 	c := &conn{s: s, raw: nc, shareID: 0x103EA, wake: make(chan struct{}, 1), reactivated: make(chan struct{}, 1)}
 	err := c.serve()
+	if c.disp != nil {
+		c.disp.close()
+	}
 	if c.desk != nil {
 		c.desk.Close()
 	}
@@ -325,6 +330,7 @@ func (c *conn) serve() error {
 		return fmt.Errorf("initial capture: %w", err)
 	}
 	c.sp = sessionParams{width: frame.Width, height: frame.Height, bpp: chooseBPP(cd)}
+	c.sp.advCodecs = c.s.exp("advcodecs")
 	switch {
 	case c.s.exp("bpp16"):
 		c.sp.bpp = 16
@@ -426,6 +432,7 @@ func (c *conn) readLoop(activated chan struct{}) error {
 			}
 			c.vlogf("confirm active: bpp=%d size=%dx%d inputFlags=%#x multifrag=%d pointerCache=%d", ca.bpp, ca.width, ca.height, ca.inputFlags, ca.multifragMax, ca.pointerCache)
 			c.multifragMax = ca.multifragMax
+			c.vlogf("client codecs: %v surfaceCmds=%#x caps=%v", ca.codecs, ca.surfaceCmds, ca.capsSeen)
 			c.pt.cache.size = min(max(ca.pointerCache, 1), 25)
 		case pduTypeData:
 			r.u32() // shareId
@@ -505,14 +512,24 @@ func (c *conn) handleData(pt2 uint8, p []byte, sink deskSink) (done bool, err er
 // startChannels starts the virtual channel protocols the server supports
 // once the connection is active.
 func (c *conn) startChannels() error {
-	cb, ok := c.desk.(Clipboard)
-	if !ok {
-		return nil
-	}
 	for _, vc := range c.vchans {
-		if vc.name == "cliprdr" {
-			c.clip = newCliprdr(c, vc, cb)
-			return c.clip.start()
+		switch vc.name {
+		case "cliprdr":
+			if cb, ok := c.desk.(Clipboard); ok {
+				c.clip = newCliprdr(c, vc, cb)
+				if err := c.clip.start(); err != nil {
+					return err
+				}
+			}
+		case "drdynvc":
+			c.dvc = newDVCManager(c, vc)
+			if rz, ok := c.desk.(Resizer); ok && !c.s.exp("nodisp") {
+				c.disp = &dispHandler{c: c, rz: rz}
+				c.dvc.open(dispChannelName, c.disp)
+			}
+			if err := c.dvc.start(); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

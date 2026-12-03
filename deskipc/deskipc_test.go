@@ -143,3 +143,24 @@ func TestHubSwitch(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestResize(t *testing.T) {
+	a, b := net.Pipe()
+	desk := synth.New(200, 130)
+	desk.Logf = t.Logf
+	go Serve(a, desk)
+	c := NewClient(b)
+	defer c.Close()
+	if err := c.SetSize(640, 480); err != nil {
+		t.Fatal(err)
+	}
+	if f, _ := c.CaptureInto(1, nil); f.Width != 640 || f.Height != 480 {
+		t.Fatalf("after SetSize: %dx%d", f.Width, f.Height)
+	}
+	if err := c.RestoreSize(); err != nil {
+		t.Fatal(err)
+	}
+	if f, _ := c.CaptureInto(1, nil); f.Width != 1280 {
+		t.Fatalf("after RestoreSize: %dx%d", f.Width, f.Height)
+	}
+}

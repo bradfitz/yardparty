@@ -48,16 +48,18 @@ const (
 
 // Capability set types.
 const (
-	capGeneral       = 1
-	capBitmap        = 2
-	capOrder         = 3
-	capPointer       = 8
-	capShare         = 9
-	capInput         = 13
-	capFont          = 14
-	capVirtualChan   = 20
-	capMultifragment = 26
-	capLargePointer  = 27
+	capGeneral         = 1
+	capBitmap          = 2
+	capOrder           = 3
+	capPointer         = 8
+	capShare           = 9
+	capInput           = 13
+	capFont            = 14
+	capVirtualChan     = 20
+	capMultifragment   = 26
+	capLargePointer    = 27
+	capSurfaceCommands = 28
+	capBitmapCodecs    = 29
 )
 
 // shareControl wraps payload in a Share Control Header.
@@ -150,6 +152,7 @@ func parseClientInfo(p []byte) (*clientInfo, error) {
 type sessionParams struct {
 	width, height int
 	bpp           int
+	advCodecs     bool // advertise Surface Commands and Bitmap Codecs
 }
 
 // demandActive builds the server Demand Active PDU.
@@ -279,6 +282,8 @@ type confirmActive struct {
 	pointerCache  int
 	inputFlags    uint16
 	largePointer  bool
+	codecs        []bitmapCodec // from the Bitmap Codecs capability set
+	surfaceCmds   uint32        // cmdFlags from the Surface Commands capability set
 	capsSeen      []uint16
 }
 
@@ -320,6 +325,20 @@ func parseConfirmActive(p []byte) (*confirmActive, error) {
 			ca.multifragMax = b.u32()
 		case capLargePointer:
 			ca.largePointer = b.u16()&1 != 0
+		case capBitmapCodecs:
+			n := int(b.u8())
+			for range n {
+				var c bitmapCodec
+				copy(c.guid[:], b.take(16))
+				c.id = b.u8()
+				c.props = b.take(int(b.u16()))
+				if b.err != nil {
+					break
+				}
+				ca.codecs = append(ca.codecs, c)
+			}
+		case capSurfaceCommands:
+			ca.surfaceCmds = b.u32()
 		}
 	}
 	if r.err != nil {
@@ -366,4 +385,38 @@ func deactivateAllPDU(shareID uint32) []byte {
 	w.u16(1) // lengthSourceDescriptor
 	w.u8(0)  // sourceDescriptor
 	return shareControl(pduTypeDeactivateAll, w.b)
+}
+
+// bitmapCodec is one entry of a Bitmap Codecs capability set.
+type bitmapCodec struct {
+	guid  [16]byte
+	id    uint8
+	props []byte
+}
+
+// Known bitmap codec GUIDs ([MS-RDPBCGR] 2.2.7.2.10.1.1), in the
+// on-the-wire (little-endian GUID) byte order.
+var codecNames = map[[16]byte]string{
+	guidBytes(0x76772F12, 0xBD72, 0x4463, [8]byte{0xAF, 0xB3, 0xB7, 0x3C, 0x9C, 0x6F, 0x78, 0x86}): "RemoteFX",
+	guidBytes(0xCA8D1BB9, 0x000F, 0x154F, [8]byte{0x58, 0x9F, 0xAE, 0x2D, 0x1A, 0x87, 0xE2, 0xD6}): "NSCodec",
+	guidBytes(0x2744CCD4, 0x9D8A, 0x4E74, [8]byte{0x80, 0x3C, 0x0E, 0xCB, 0xEE, 0xA1, 0x9C, 0x54}): "RemoteFX-Image",
+	guidBytes(0x9C4351A6, 0x3535, 0x42AE, [8]byte{0x91, 0x0C, 0xCD, 0xFC, 0xE5, 0x76, 0x0B, 0x58}): "Ignore",
+	guidBytes(0x430C9EED, 0x1BAF, 0x4CE6, [8]byte{0x86, 0x9A, 0xCB, 0x8B, 0x37, 0xB6, 0x62, 0x37}): "JPEG",
+}
+
+func guidBytes(d1 uint32, d2, d3 uint16, d4 [8]byte) [16]byte {
+	var g [16]byte
+	g[0], g[1], g[2], g[3] = byte(d1), byte(d1>>8), byte(d1>>16), byte(d1>>24)
+	g[4], g[5] = byte(d2), byte(d2>>8)
+	g[6], g[7] = byte(d3), byte(d3>>8)
+	copy(g[8:], d4[:])
+	return g
+}
+
+func (c bitmapCodec) String() string {
+	name, ok := codecNames[c.guid]
+	if !ok {
+		name = fmt.Sprintf("%x", c.guid)
+	}
+	return fmt.Sprintf("%s(id=%d,%dB props)", name, c.id, len(c.props))
 }

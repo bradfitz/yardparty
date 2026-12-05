@@ -32,10 +32,12 @@ peer's identity), with a small command, `cmd/yardparty`, on top.
 | `gnomedesk` | GNOME (Mutter) | Mutter ScreenCast over PipeWire | Mutter RemoteDesktop D-Bus API |
 | `wldesk` | wlroots Wayland compositors (labwc on Raspberry Pi OS, sway, Hyprland, Wayfire) | wlr-screencopy | virtual pointer and keyboard protocols |
 | `fbdesk` | Linux framebuffer consoles | `/dev/fb0` | `/dev/uinput` |
+| `kwindesk`, `portaldesk` | KDE Plasma (and other desktops with the xdg-desktop-portal) | KWin screencast or the ScreenCast portal, over PipeWire | KWin fake input or the RemoteDesktop portal |
+| `spicedesk` | Any VM with a SPICE console (QEMU `-spice`), from the BIOS on | SPICE display channel | SPICE inputs channel |
 
 Everything except macOS is pure Go and cross-compiles without cgo,
-including the PipeWire client (package `pipewire`) and the Wayland
-client in `wldesk`. KDE Plasma isn't supported yet.
+including the PipeWire client (package `pipewire`), the Wayland client
+(package `wlclient`) and the SPICE client in `spicedesk`.
 
 ## Using the command
 
@@ -45,8 +47,10 @@ yardparty -listen :3390
 ```
 
 On Windows, `yardparty install` sets it up as a service. On Linux,
-`-backend` picks the capture method (`auto` by default). Run
-`yardparty -help` for the rest.
+`-backend` picks the capture method (`auto` by default), and
+`yardparty kde-setup` opts into KDE access without consent dialogs.
+`yardparty -spice 127.0.0.1:5930` serves a QEMU VM's console instead of
+the local screen. Run `yardparty -help` for the rest.
 
 ## Using the library
 

@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/bradfitz/yardparty/rdp"
+	"github.com/bradfitz/yardparty/spicedesk"
 	"github.com/bradfitz/yardparty/synth"
 	"tailscale.com/client/local"
 )
@@ -45,6 +46,7 @@ var (
 	synthSize   = flag.String("synth-size", "1280x800", "with --synth, the desktop size")
 	tsUsers     = flag.String("tailscale-users", "", "comma-separated Tailscale login names allowed to connect from Tailscale peers without other credentials")
 	expFlag     = flag.String("exp", "", "comma-separated debugging experiments")
+	spiceAddr   = flag.String("spice", "", "if non-empty, serve the display of the SPICE server at this host:port (such as a QEMU VM's console) instead of this machine's screen; a SPICE password, if needed, comes from $YARDPARTY_SPICE_PASSWORD")
 )
 
 func main() {
@@ -97,6 +99,11 @@ func main() {
 	newDesktop := newPlatformDesktop
 	if *useSynth {
 		newDesktop = newSynthDesktop
+	}
+	if *spiceAddr != "" {
+		newDesktop = func() (rdp.Desktop, error) {
+			return spicedesk.New(spicedesk.Options{Addr: *spiceAddr, Password: os.Getenv("YARDPARTY_SPICE_PASSWORD")})
+		}
 	}
 	log.Fatal(serve(newDesktop))
 }

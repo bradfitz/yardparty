@@ -674,3 +674,47 @@ Two backends, from source reading of KWin, xdg-desktop-portal(-kde)
   this GPU-less box. So frames, input and the Plasma 6 paths (dialog,
   restore token, pre-authorization) remain UNTESTED; test on real
   hardware (the Pi has a GPU and Debian trixie's Plasma 6.3).
+
+## SPICE (spicedesk)
+
+* spicedesk is a pure-Go SPICE client, so the desktop can be a QEMU
+  VM's console from the firmware on (no guest software needed):
+  yardparty -spice 127.0.0.1:5930. Start QEMU with
+  -spice port=5930,addr=127.0.0.1,disable-ticketing=on and, for
+  absolute mouse positioning, -device qemu-xhci -device usb-tablet.
+  Protocol source: spice-protocol's protocol.h and spice-common's
+  spice.proto (message numbers follow declaration order; base channel
+  messages start at 1, channel-specific ones at 101, display drawing
+  commands at 302).
+* Each channel (main, display, inputs, cursor) is its own TCP
+  connection: link header ("REDQ", version 2.2) + SpiceLinkMess with
+  capabilities (auth selection, SPICE auth, mini header), reply with a
+  1024-bit RSA public key (DER), then the auth mechanism and the
+  RSA-OAEP(SHA-1) encrypted NUL-terminated password (sent even with
+  ticketing disabled), then a 32-bit result. Messages then use the
+  6-byte mini header. The server's set_ack(generation, window) must be
+  answered with ack_sync and an ack every window messages.
+* The main channel's init carries the session ID the other channels
+  link with; send attach_channels, and mouse_mode_request(client) when
+  the server supports client mode (it does when the VM has a USB tablet).
+* The display channel accepts preferred_compression(OFF) (capability
+  PREF_COMPRESSION), so QEMU sends uncompressed bitmaps without any
+  -spice image-compression setting; JPEG images and MJPEG video
+  streams are decoded with image/jpeg. Pointers in messages are 32-bit
+  offsets from the message start. Bitmaps are bottom-up unless
+  flagged TOP_DOWN.
+* Keys are PC/AT set 1 scancodes as RDP sends them; extended keys are
+  sent as 0xE0 | scancode<<8, releases set 0x80 on the scancode byte,
+  Pause is 0x451DE1 / 0xC59DE1. Client-mode mouse positions are in
+  surface coordinates (the guest's tablet saw exactly the scaled RDP
+  positions); limit unacknowledged motion messages like spice-gtk
+  (the server acks every 4).
+* Verified with QEMU 8.2 (std VGA and QXL) booting TinyCore: SeaBIOS
+  and iPXE text screens, the ISOLINUX menu (arrow keys and Enter), mode
+  changes 720x400 -> 1024x768, typing at a shell, and absolute tablet
+  events. (TinyCore's Xvesa only reads the PS/2 mouse, so it ignores
+  the tablet.) Untested: the cursor channel with a QXL guest driver,
+  and video streams.
+* Testing gotcha: FreeRDP's window takes the desktop's size (720x400 in
+  text mode), and with no window manager, X sends keys to the window
+  under the pointer, so xdotool input outside it silently goes nowhere.

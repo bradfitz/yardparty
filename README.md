@@ -72,7 +72,9 @@ log.Fatal(srv.Serve(ln))
 
 Young, but working: tested against mstsc, the macOS Windows App and
 FreeRDP on Windows 11, macOS 26, GNOME 46, sway, labwc (including on
-a Raspberry Pi 4) and the Linux console. NOTES.md
+a Raspberry Pi 4), the Linux console and QEMU VMs over SPICE. KDE
+Plasma support is only partly tested so far (setup and permissions,
+but not capture or input). NOTES.md
 collects protocol quirks, client bugs and platform details learned
 along the way.
 

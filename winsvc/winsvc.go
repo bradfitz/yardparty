@@ -24,6 +24,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unsafe"
@@ -70,19 +71,19 @@ type handler struct {
 func (h *handler) Execute(args []string, reqs <-chan svc.ChangeRequest, status chan<- svc.Status) (bool, uint32) {
 	status <- svc.Status{State: svc.StartPending}
 	hub := deskipc.NewHub()
-	sup, err := newSupervisor(hub)
+	sup, err := NewSupervisor(SupervisorConfig{Hub: hub})
 	if err != nil {
 		log.Printf("supervisor: %v", err)
 		return true, 1
 	}
-	defer sup.close()
+	defer sup.Close()
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- h.serve(hub) }()
 	status <- svc.Status{State: svc.Running, Accepts: svc.AcceptStop | svc.AcceptShutdown | svc.AcceptSessionChange}
 
 	tick := time.NewTicker(2 * time.Second)
 	defer tick.Stop()
-	sup.reconcile()
+	sup.Reconcile()
 	for {
 		select {
 		case r := <-reqs:
@@ -95,10 +96,10 @@ func (h *handler) Execute(args []string, reqs <-chan svc.ChangeRequest, status c
 				return false, 0
 			case svc.SessionChange:
 				log.Printf("session change event %d", r.EventType)
-				sup.reconcile()
+				sup.Reconcile()
 			}
 		case <-tick.C:
-			sup.reconcile()
+			sup.Reconcile()
 		case err := <-serveErr:
 			log.Printf("server failed: %v", err)
 			return true, 2
@@ -106,13 +107,38 @@ func (h *handler) Execute(args []string, reqs <-chan svc.ChangeRequest, status c
 	}
 }
 
-// supervisor keeps one helper process running in the active console
-// session.
-type supervisor struct {
-	exe string
-	hub *deskipc.Hub
-	job windows.Handle
+// SupervisorConfig configures a [Supervisor].
+type SupervisorConfig struct {
+	// Hub receives the active helper client. If nil, a new [deskipc.Hub]
+	// is created.
+	Hub *deskipc.Hub
 
+	// Exe is the path to the helper executable. If empty, os.Executable()
+	// is used.
+	Exe string
+
+	// HelperArgs returns the command-line arguments passed to Exe to run
+	// the desktop helper with the inherited read and write pipe handles.
+	// If nil, defaults to yardparty's built-in "helper" subcommand args.
+	HelperArgs func(readHandle, writeHandle uintptr) []string
+
+	// Logf, if non-nil, receives log output. Otherwise log.Printf is used.
+	Logf func(format string, args ...any)
+}
+
+// Supervisor keeps one helper process running as SYSTEM in the active
+// Windows console session and connects it to a [deskipc.Hub].
+type Supervisor struct {
+	exe        string
+	hub        *deskipc.Hub
+	helperArgs func(readHandle, writeHandle uintptr) []string
+	logf       func(format string, args ...any)
+	job        windows.Handle
+
+	mu         sync.Mutex
+	closed     bool
+	stopCh     chan struct{}   // non-nil if Start was called
+	doneCh     chan struct{}   // closed when Start's goroutine exits
 	proc       windows.Handle  // current helper, or 0
 	client     *deskipc.Client // connection to the current helper
 	session    uint32          // session the helper runs in
@@ -120,10 +146,34 @@ type supervisor struct {
 	failStreak int
 }
 
-func newSupervisor(hub *deskipc.Hub) (*supervisor, error) {
-	exe, err := os.Executable()
-	if err != nil {
-		return nil, err
+// NewSupervisor creates a [Supervisor] that manages a console-session
+// desktop helper process. Call [Supervisor.Start] to run its background
+// reconciliation loop, or call [Supervisor.Reconcile] periodically.
+func NewSupervisor(cfg SupervisorConfig) (*Supervisor, error) {
+	exe := cfg.Exe
+	if exe == "" {
+		var err error
+		exe, err = os.Executable()
+		if err != nil {
+			return nil, err
+		}
+	}
+	hub := cfg.Hub
+	if hub == nil {
+		hub = deskipc.NewHub()
+	}
+	logf := cfg.Logf
+	if logf == nil {
+		logf = log.Printf
+	}
+	helperArgs := cfg.HelperArgs
+	if helperArgs == nil {
+		helperArgs = func(readHandle, writeHandle uintptr) []string {
+			return []string{"helper",
+				"-ipc", fmt.Sprintf("%d,%d", readHandle, writeHandle),
+				"-logfile", filepath.Join(StateDir(), "helper.log"),
+			}
+		}
 	}
 	// Put helpers in a job that kills them if the service goes away.
 	job, err := windows.CreateJobObject(nil, nil)
@@ -137,27 +187,92 @@ func newSupervisor(hub *deskipc.Hub) (*supervisor, error) {
 	}
 	if _, err := windows.SetInformationJobObject(job, windows.JobObjectExtendedLimitInformation,
 		uintptr(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info))); err != nil {
+		windows.CloseHandle(job)
 		return nil, fmt.Errorf("SetInformationJobObject: %w", err)
 	}
-	return &supervisor{exe: exe, hub: hub, job: job}, nil
+	return &Supervisor{
+		exe:        exe,
+		hub:        hub,
+		helperArgs: helperArgs,
+		logf:       logf,
+		job:        job,
+	}, nil
 }
 
-func (s *supervisor) close() {
-	s.stopHelper()
-	windows.CloseHandle(s.job)
+// Hub returns the [deskipc.Hub] managed by s.
+func (s *Supervisor) Hub() *deskipc.Hub { return s.hub }
+
+// Start starts a background goroutine that reconciles the helper process
+// immediately and every two seconds until [Supervisor.Close] is called.
+func (s *Supervisor) Start() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.stopCh != nil {
+		return
+	}
+	stopCh := make(chan struct{})
+	doneCh := make(chan struct{})
+	s.stopCh = stopCh
+	s.doneCh = doneCh
+	go func() {
+		defer close(doneCh)
+		s.Reconcile()
+		tick := time.NewTicker(2 * time.Second)
+		defer tick.Stop()
+		for {
+			select {
+			case <-stopCh:
+				return
+			case <-tick.C:
+				s.Reconcile()
+			}
+		}
+	}()
 }
 
-// reconcile makes sure a helper is running in the current console
+// Close stops the background reconciliation loop (if started), terminates
+// any running helper process, and releases the Windows job handle.
+func (s *Supervisor) Close() {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	s.closed = true
+	stopCh := s.stopCh
+	doneCh := s.doneCh
+	s.mu.Unlock()
+
+	if stopCh != nil {
+		close(stopCh)
+		<-doneCh
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.stopHelperLocked()
+	if s.job != 0 {
+		windows.CloseHandle(s.job)
+		s.job = 0
+	}
+}
+
+// Reconcile makes sure a helper is running in the current console
 // session.
-func (s *supervisor) reconcile() {
+func (s *Supervisor) Reconcile() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return
+	}
 	console := windows.WTSGetActiveConsoleSessionId()
 	if s.proc != 0 {
 		exited := false
 		if ev, _ := windows.WaitForSingleObject(s.proc, 0); ev == windows.WAIT_OBJECT_0 || s.client.Broken() {
 			var code uint32
 			windows.GetExitCodeProcess(s.proc, &code)
-			log.Printf("helper in session %d exited (code %d) or its pipe broke", s.session, code)
-			s.stopHelper()
+			s.logf("helper in session %d exited (code %d) or its pipe broke", s.session, code)
+			s.stopHelperLocked()
 			exited = true
 			if time.Since(s.lastStart) < 10*time.Second {
 				s.failStreak++
@@ -169,8 +284,8 @@ func (s *supervisor) reconcile() {
 			return
 		}
 		if !exited {
-			log.Printf("console session changed from %d to %d; restarting helper", s.session, console)
-			s.stopHelper()
+			s.logf("console session changed from %d to %d; restarting helper", s.session, console)
+			s.stopHelperLocked()
 		}
 	}
 	if console == 0xFFFFFFFF {
@@ -179,14 +294,14 @@ func (s *supervisor) reconcile() {
 	if backoff := time.Duration(min(s.failStreak, 5)) * 2 * time.Second; time.Since(s.lastStart) < backoff {
 		return
 	}
-	if err := s.startHelper(console); err != nil {
-		log.Printf("starting helper in session %d: %v", console, err)
+	if err := s.startHelperLocked(console); err != nil {
+		s.logf("starting helper in session %d: %v", console, err)
 		s.lastStart = time.Now()
 		s.failStreak++
 	}
 }
 
-func (s *supervisor) stopHelper() {
+func (s *Supervisor) stopHelperLocked() {
 	if s.client != nil {
 		s.hub.Set(nil)
 		s.client.Close()
@@ -229,8 +344,8 @@ func makePipe(childReads bool) (parent, child windows.Handle, err error) {
 	return parent, child, nil
 }
 
-// startHelper starts the helper in session as SYSTEM.
-func (s *supervisor) startHelper(session uint32) error {
+// startHelperLocked starts the helper in session as SYSTEM.
+func (s *Supervisor) startHelperLocked(session uint32) error {
 	var self windows.Token
 	if err := windows.OpenProcessToken(windows.CurrentProcess(),
 		windows.TOKEN_DUPLICATE|windows.TOKEN_QUERY|windows.TOKEN_ASSIGN_PRIMARY|windows.TOKEN_ADJUST_DEFAULT|windows.TOKEN_ADJUST_SESSIONID,
@@ -265,16 +380,14 @@ func (s *supervisor) startHelper(session uint32) error {
 		w: os.NewFile(uintptr(toChildParent), "helper-in"),
 	}
 
-	args := []string{"helper",
-		"-ipc", fmt.Sprintf("%d,%d", toChildChild, fromChildChild),
-		"-logfile", filepath.Join(StateDir(), "helper.log"),
-	}
+	args := s.helperArgs(uintptr(toChildChild), uintptr(fromChildChild))
 	cmdline := syscall.EscapeArg(s.exe)
 	for _, a := range args {
 		cmdline += " " + syscall.EscapeArg(a)
 	}
 	cmd, err := windows.UTF16PtrFromString(cmdline)
 	if err != nil {
+		pipes.Close()
 		return err
 	}
 	desk, _ := windows.UTF16PtrFromString(`winsta0\default`)
@@ -287,14 +400,14 @@ func (s *supervisor) startHelper(session uint32) error {
 		return fmt.Errorf("CreateProcessAsUser: %w", err)
 	}
 	if err := windows.AssignProcessToJobObject(s.job, pi.Process); err != nil {
-		log.Printf("AssignProcessToJobObject: %v", err)
+		s.logf("AssignProcessToJobObject: %v", err)
 	}
 	windows.ResumeThread(pi.Thread)
 	windows.CloseHandle(pi.Thread)
 	s.proc, s.session, s.lastStart = pi.Process, session, time.Now()
 	s.client = deskipc.NewClient(pipes)
 	s.hub.Set(s.client)
-	log.Printf("started helper pid %d in session %d", pi.ProcessId, session)
+	s.logf("started helper pid %d in session %d", pi.ProcessId, session)
 	return nil
 }
 
